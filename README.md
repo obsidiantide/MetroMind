@@ -32,7 +32,7 @@ network, makes two copies per strategy, injects the delay into one, simulates bo
 - extra passenger-minutes spent on board, and the total (wait + on board);
 - headway regularity (coefficient of variation) at the end of the horizon;
 - recovery time: how long until headways are back to the baseline's regularity for good (see below);
-- the strategy with the lowest total passenger travel time (platform wait + time on board).
+- the strategy with the lowest total passenger travel time (platform wait + time on board, or walking out of a stuck train).
 
 **Can a delay reduce waiting?** Platform waiting alone, yes, and that is why it is not the yardstick. When a
 train is late its followers catch up and pick passengers up sooner, so people move from the platform onto
@@ -471,6 +471,27 @@ ends. The same stretch cut again (from either end) extends the outage. It is lis
 `POWER_FAILURE` of the line described as the stretch, and the history keeps the stretch in its `detail` (`R5-R7`).
 The what-if endpoint takes the same body; the *Closures* panel's "Whole line" select picks the two ends of a feeder
 section instead, and half the power failures benchmarks draw are sectional, over one to three sections.
+
+**Detraining.** Passengers are not kept on a dead train forever. A train that stands still *between* two stations,
+because its line or section has no current, it broke down or a delay was injected while it was running, for
+`metromind.sim.detrain-after-seconds` (default 900, i.e. 15 minutes; 0 never detrains) is emptied: everyone on board
+is led off and walks along the tunnel to the nearer of the two platforms, judged by how far through the run the
+train stopped. The walk covers that share of the straight-line distance between the stations at 0.8 m/s, a slow
+single-file pace along the track walkway, so a train stuck a third of the way along a 1.1 km run sends its passengers
+back to the platform it left about 7.5 minutes later. On arrival each passenger either finishes the trip there (it was
+their destination) or joins the queue for their route from that station, like someone entering it but without
+waiting at a full entrance. Passengers who walk to a platform of a dead stretch wait there for the power with
+everyone else. The train stays where it is and runs on empty once it can move. A train standing at a platform is
+never detrained: its passengers can already get off, and the model keeps them aboard as before.
+
+The timer counts uninterrupted standing between stations and restarts once the train moves, so two short stops in
+a row never add up. Nothing is random, so what-if copies and benchmark runs detrain exactly the same passengers
+at the same time; both inherit the live engine's threshold (times-of-day benchmarks set it on each period's fresh
+engine). Each detrainment emits a `PASSENGERS_DETRAINED` event naming the train, the count and the platform; the
+snapshot's `metrics.passengersDetrained` counts everyone detrained so far and `metrics.passengersWalking` those still
+in the tunnels, and the dashboard shows both when there are any. Time spent walking counts as travel time: the
+what-if outcomes' extra ride time and the benchmark's total-travel-time ranking add walking passenger-seconds to
+time on board, so emptying a train never looks like a saving in travel time.
 
 ### What-if for closures
 

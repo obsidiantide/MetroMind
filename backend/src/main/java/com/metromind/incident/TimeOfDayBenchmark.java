@@ -3,6 +3,7 @@ package com.metromind.incident;
 import com.metromind.network.MetroNetwork;
 import com.metromind.sim.DwellVariability;
 import com.metromind.sim.HeadwayStrategy;
+import com.metromind.sim.Detrainment;
 import com.metromind.sim.ReliefOverrun;
 import com.metromind.sim.RunTimeVariability;
 import com.metromind.sim.SimulationEngine;
@@ -27,6 +28,7 @@ public final class TimeOfDayBenchmark {
 
     private final StrategyBenchmark benchmark = new StrategyBenchmark();
     private final ReliefOverrun reliefs;
+    private final Detrainment detrainment;
 
     /** A benchmark whose crew changes always run to plan. */
     public TimeOfDayBenchmark() {
@@ -35,7 +37,17 @@ public final class TimeOfDayBenchmark {
 
     /** A benchmark whose relief drivers are late as often and as long as {@code reliefs} says. */
     public TimeOfDayBenchmark(ReliefOverrun reliefs) {
+        this(reliefs, Detrainment.NONE);
+    }
+
+    /**
+     * A benchmark whose relief drivers are late as {@code reliefs} says and whose trains stuck between stations are
+     * detrained as {@code detrainment} says (the live engine's settings, typically: each period starts a fresh engine,
+     * so it does not inherit them by copying the live one).
+     */
+    public TimeOfDayBenchmark(ReliefOverrun reliefs, Detrainment detrainment) {
         this.reliefs = reliefs;
+        this.detrainment = detrainment;
     }
 
     /**
@@ -90,6 +102,7 @@ public final class TimeOfDayBenchmark {
             engine.setRunTimeVariability(new RunTimeVariability(runTimeVariability, seed));
             engine.setDwellVariability(new DwellVariability(dwellVariability, seed));
             engine.setReliefOverrun(seededReliefs);
+            engine.setDetrainment(detrainment);
             engine.run(WARM_UP_SECONDS, 1);
             periods.add(new TimeOfDayReport.Period(clock, benchmark.run(engine, scenarioCount, seed, horizonSeconds,
                     strategies, kinds, metric, runTimeVariability, dwellVariability, seededReliefs,

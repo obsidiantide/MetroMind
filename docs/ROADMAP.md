@@ -81,7 +81,7 @@ Mark items `[x]` when merged.
       and benchmark scenarios
 - [x] Sectional power failure: only trains between two stations of a line lose power (a feeder section), the rest of
       the line keeps running up to the dead stretch
-- [ ] Passengers detrain from a train stuck between stations for longer than a threshold and walk to the nearest
+- [x] Passengers detrain from a train stuck between stations for longer than a threshold and walk to the nearest
       platform, so a long power failure empties trains instead of keeping passengers on board
 
 ### Optimisation and comparison
