@@ -62,7 +62,7 @@ public class SimulationService {
                              ObjectProvider<BenchmarkJobStore<BenchmarkReport>> jobStore,
                              ObjectProvider<BenchmarkJobStore<TimeOfDayReport>> dayJobStore) {
         this.props = props;
-        this.dayBenchmark = new TimeOfDayBenchmark(props.reliefOverrun());
+        this.dayBenchmark = new TimeOfDayBenchmark(props.reliefOverrun(), props.detrainment());
         this.benchmarkJobs = new BenchmarkJobs<>(benchmarkExecutor, 20, Clock.systemUTC(),
                 jobStore.getIfAvailable(BenchmarkJobStore::none));
         this.dayBenchmarkJobs = new BenchmarkJobs<>(benchmarkExecutor, 20, Clock.systemUTC(),
@@ -73,6 +73,7 @@ public class SimulationService {
         this.engine.setRunTimeVariability(props.variability());
         this.engine.setDwellVariability(props.dwells());
         this.engine.setReliefOverrun(props.reliefOverrun());
+        this.engine.setDetrainment(props.detrainment());
         this.last = engine.snapshot();
         this.meters = meters;
         this.tickTimer = Timer.builder("metromind.sim.tick")
