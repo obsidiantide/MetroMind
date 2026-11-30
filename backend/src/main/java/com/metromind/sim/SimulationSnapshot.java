@@ -74,16 +74,33 @@ public record SimulationSnapshot(double simTime, String clock, String strategy, 
      *                           service (neither in service nor in a depot)
      * @param reliefOverruns     crew changes that took longer than planned because the relief driver was late (see
      *                           {@link ReliefOverrun}), since the engine started
+     * @param passengersDetrained passengers led off trains stuck between stations (see {@link Detrainment}), since
+     *                           the engine started
+     * @param passengersWalking  detrained passengers still walking along a tunnel to a platform
      */
     public record Metrics(double averageDelaySeconds, double maxDelaySeconds, double totalWaiting,
                           double passengersServed, double passengersDelivered, double transfers,
                           double passengersLeftBehind, double passengersHeldAtEntrance,
                           double headwayCoefficientOfVariation, int trainsInService, int trainsInDepot,
                           int stopsSkipped, double passengersCarriedPast, Map<String, Double> trunkHeadwayCv,
-                          int trainsOnDepotRuns, int reliefOverruns) {
+                          int trainsOnDepotRuns, int reliefOverruns, double passengersDetrained,
+                          double passengersWalking) {
 
         public Metrics {
             trunkHeadwayCv = trunkHeadwayCv == null ? Map.of() : Map.copyOf(trunkHeadwayCv);
+        }
+
+        /** Metrics of a network where no train has been detrained. */
+        public Metrics(double averageDelaySeconds, double maxDelaySeconds, double totalWaiting,
+                       double passengersServed, double passengersDelivered, double transfers,
+                       double passengersLeftBehind, double passengersHeldAtEntrance,
+                       double headwayCoefficientOfVariation, int trainsInService, int trainsInDepot,
+                       int stopsSkipped, double passengersCarriedPast, Map<String, Double> trunkHeadwayCv,
+                       int trainsOnDepotRuns, int reliefOverruns) {
+            this(averageDelaySeconds, maxDelaySeconds, totalWaiting, passengersServed, passengersDelivered, transfers,
+                    passengersLeftBehind, passengersHeldAtEntrance, headwayCoefficientOfVariation, trainsInService,
+                    trainsInDepot, stopsSkipped, passengersCarriedPast, trunkHeadwayCv, trainsOnDepotRuns,
+                    reliefOverruns, 0, 0);
         }
 
         /** Metrics of a network with no train on a depot run. */
