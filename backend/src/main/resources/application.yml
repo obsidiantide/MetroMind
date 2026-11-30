@@ -33,6 +33,7 @@ metromind:
     dwell-variability: 0   # spread of dwells around the passenger-driven one, e.g. 0.1; 0 = passengers alone
     relief-overrun-share: 0    # share of crew changes whose relief driver is late, e.g. 0.1; 0 = always on time
     relief-overrun-seconds: 60 # mean overrun of a late relief, seconds
+    detrain-after-seconds: 900 # lead passengers off a train stuck between stations this long; 0 = never
   replay:
     retention-minutes: 30  # simulated minutes of snapshots kept for time travel
     interval-seconds: 10   # simulated seconds between kept snapshots

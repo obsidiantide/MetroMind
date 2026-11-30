@@ -15,11 +15,14 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param reliefOverrunShare share of crew changes whose relief driver is late (see {@link ReliefOverrun#share()});
  *                           0, the default, runs every crew change to plan
  * @param reliefOverrunSeconds mean length of a late relief's overrun, seconds
+ * @param detrainAfterSeconds how long a train may stand still between stations before its passengers are led off
+ *                           along the tunnel to the nearer platform (see {@link Detrainment}); 0 never detrains
  */
 @ConfigurationProperties("metromind.sim")
 public record SimulationProperties(double speed, long tickMillis, String startClock, String strategy,
                                    double runTimeVariability, long runTimeSeed, double dwellVariability,
-                                   double reliefOverrunShare, double reliefOverrunSeconds) {
+                                   double reliefOverrunShare, double reliefOverrunSeconds,
+                                   double detrainAfterSeconds) {
     public SimulationProperties {
         if (speed <= 0) speed = 10;
         if (tickMillis <= 0) tickMillis = 500;
@@ -45,5 +48,10 @@ public record SimulationProperties(double speed, long tickMillis, String startCl
     /** The live engine's late reliefs, seeded like its dwells; rejects values outside the supported range at startup. */
     public ReliefOverrun reliefOverrun() {
         return new ReliefOverrun(reliefOverrunShare, reliefOverrunSeconds, runTimeSeed);
+    }
+
+    /** When the live engine detrains stuck trains; rejects a negative threshold at startup. */
+    public Detrainment detrainment() {
+        return Detrainment.after(detrainAfterSeconds);
     }
 }
