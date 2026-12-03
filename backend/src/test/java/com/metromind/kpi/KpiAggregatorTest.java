@@ -181,4 +181,19 @@ class KpiAggregatorTest {
         out.addAll(agg.flush());
         return out;
     }
+
+    @Test
+    void reportsTheNewestClosedMinute() {
+        KpiAggregator agg = new KpiAggregator(30);
+        assertThat(agg.lastClosedMinute()).isEmpty();
+        agg.onPosition(T0 + 5, train("RED-1", 0, 0));
+        agg.onMetrics(T0 + 5, metrics(0, 0));
+        assertThat(agg.lastClosedMinute()).isEmpty();
+
+        agg.onPosition(T0 + 150, train("RED-1", 0, 0));
+        agg.onMetrics(T0 + 150, metrics(0, 0));
+
+        // 08:02:30 is past the grace period of minutes 480 and 481; 481 had no samples, so 480 is the newest closed.
+        assertThat(agg.lastClosedMinute()).hasValue(480);
+    }
 }

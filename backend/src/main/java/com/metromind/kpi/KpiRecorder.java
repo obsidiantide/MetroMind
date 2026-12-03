@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.OptionalLong;
 
 /**
  * Feeds telemetry into a {@link KpiAggregator} and saves every minute it closes. Fed from Kafka when it is
@@ -48,6 +49,14 @@ public class KpiRecorder {
     /** Samples dropped because they arrived after their minute was closed. */
     public long lateSamples() {
         return aggregator.lateSamples();
+    }
+
+    /**
+     * The newest minute the live pipeline has closed. Samples for it or anything older are dropped as late, so
+     * those minutes can be rebuilt without the live pipeline writing over them.
+     */
+    public OptionalLong lastClosedMinute() {
+        return aggregator.lastClosedMinute();
     }
 
     /** Per-source watermarks, open minutes and dropped samples, read in one consistent step. */

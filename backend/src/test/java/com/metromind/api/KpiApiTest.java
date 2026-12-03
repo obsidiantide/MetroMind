@@ -11,8 +11,10 @@ import org.springframework.test.web.servlet.MockMvc;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -61,5 +63,24 @@ class KpiApiTest {
     void limitOutsideBoundsIsABadRequest() throws Exception {
         mvc.perform(get("/api/kpis").param("limit", "0")).andExpect(status().isBadRequest());
         mvc.perform(get("/api/kpis").param("limit", "5000")).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void rebuildNeedsTheKafkaBacklog() throws Exception {
+        // The standalone profile runs without Kafka, so there is no retained telemetry to rebuild from.
+        mvc.perform(post("/api/kpis/rebuild").param("fromMinute", "450").param("toMinute", "460"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error", containsString("Kafka")));
+        mvc.perform(get("/api/kpis/rebuild")).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get("/api/kpis/rebuild/nope")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void rebuildRangeIsValidatedFirst() throws Exception {
+        mvc.perform(post("/api/kpis/rebuild").param("fromMinute", "460").param("toMinute", "450"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", containsString("toMinute")));
+        mvc.perform(post("/api/kpis/rebuild").param("fromMinute", "0").param("toMinute", "1000"))
+                .andExpect(status().isBadRequest());
     }
 }
