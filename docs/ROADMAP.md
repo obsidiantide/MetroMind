@@ -127,7 +127,7 @@ Mark items `[x]` when merged.
       in the snapshot
 - [x] Versioned snapshot payloads in Redis and Kafka telemetry, so replay and the KPI consumer read entries written
       before a snapshot field was added or renamed
-- [ ] Rebuild per-minute KPIs from the retained telemetry topics on demand (replay the Kafka backlog into a fresh
+- [x] Rebuild per-minute KPIs from the retained telemetry topics on demand (replay the Kafka backlog into a fresh
       `minute_kpi` range), e.g. after a fix to the aggregation
 
 ### Frontend

@@ -215,8 +215,8 @@ Unit and API tests run on the `standalone` profile with no infrastructure. The `
 `backend/src/test/java/com/metromind/it` start the application against the same images as `docker-compose.yml`
 (PostGIS, Redis, Kafka) via Testcontainers and check the adapters for real: Flyway migrations, incident and
 what-if history in JSONB, the KPI upsert, PostGIS station search against the haversine reference, the Redis
-snapshot cache and replay window, and telemetry flowing through Kafka into stored per-minute KPIs. The containers
-are started once and shared by every integration test.
+snapshot cache and replay window, telemetry flowing through Kafka into stored per-minute KPIs, and a corrupted
+minute rebuilt from the retained topics. The containers are started once and shared by every integration test.
 
 ## API
 
@@ -252,6 +252,9 @@ are started once and shared by every integration test.
 | GET | `/api/incidents/analyses?limit=10` | Past what-if analyses with their full reports, newest first |
 | GET | `/api/kpis?limit=60` | Per-minute KPIs aggregated from telemetry, oldest first |
 | GET | `/api/kpis/status` | KPI aggregation watermark per telemetry topic, open minutes, late samples |
+| POST | `/api/kpis/rebuild?fromMinute=480&toMinute=540` | Re-aggregate a range of minutes from the retained Kafka telemetry (`202`, poll `Location`) |
+| GET | `/api/kpis/rebuild/{id}` | Rebuild status, progress and, once done, the minutes it rewrote |
+| GET | `/api/kpis/rebuild` | Rebuilds still kept, newest first |
 | GET | `/api/replay/range` | Span of simulated time that can be replayed (`204` before the first snapshot) |
 | GET | `/api/replay?at=29000` | Snapshot as it was at a past simulated time |
 | POST | `/api/simulation/pause` / `resume` | Pause or resume the clock |
@@ -806,6 +809,40 @@ GET /api/kpis?limit=1
 [{ "minute": 485, "clock": "08:05", "trainsReporting": 18, "averageDelaySeconds": 12.4, "maxDelaySeconds": 96.0,
    "averageLoadFactor": 0.41, "averageWaiting": 1310.5, "maxWaiting": 1342.0, "averageHeadwayCv": 0.08,
    "delayAlerts": 0, "incidents": 0 }]
+```
+
+**Rebuilding minutes from the backlog.** The telemetry topics keep their messages for Kafka's retention period, so
+minutes stored by a buggy aggregation, or closed with samples missing because a topic lagged too far, can be
+recomputed after the fix:
+
+```http
+POST /api/kpis/rebuild?fromMinute=480&toMinute=540      → 202 Accepted, Location: /api/kpis/rebuild/{id}
+```
+
+`KafkaTelemetryBacklog` reads the three topics from their first retained offset up to the end offsets of the moment
+the job starts, with a consumer assigned to every partition that joins no group and commits nothing, so the live
+`metromind-kpi` group is untouched. Only messages in the range are kept in memory (at most 360 minutes per job).
+`KpiRebuild` then sorts them by simulated time (then topic, then train) and feeds them through a fresh
+`KpiAggregator`, the same code as the live path, so every KPI keeps one definition. With the whole range in hand
+nothing is ever late: the result is what a consumer without lag would have stored, and it is the same whatever
+order Kafka returns partitions in. Rebuilt minutes overwrite the stored ones through the usual upsert.
+
+Three rules keep a rebuild from making things worse:
+
+- only minutes the live pipeline has already closed can be rebuilt (`409` otherwise): live samples for a closed
+  minute are dropped as late, so the two writers never race on one row;
+- if retention has trimmed a partition (its first retained offset is above zero), the minute of its first retained
+  message and everything before are skipped and counted as `minutesIncomplete`, since samples may be missing;
+- minutes with no retained telemetry are left as stored rather than emptied.
+
+One rebuild runs at a time (`409` while one is queued or running). Without Kafka (`standalone`) there is no backlog
+and the endpoint answers `409`. The job reports how many messages it has read, then how many it has aggregated, and
+finally the minutes it rewrote:
+
+```json
+{ "status": "SUCCEEDED", "fromMinute": 480, "toMinute": 484, "phase": "AGGREGATING", "messagesRead": 412870,
+  "messagesAggregated": 7695, "result": { "minutesRebuilt": 3, "minutesIncomplete": 2, "messagesMalformed": 0,
+  "rebuilt": [482, 483, 484] } }
 ```
 
 The dashboard charts the last hour of these minutes, refreshed every 6 s: average and worst train delay, and
