@@ -15,6 +15,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * Deterministic, discrete-time simulation of a metro network.
@@ -2178,7 +2179,19 @@ public final class SimulationEngine {
         int inDepot = depot.values().stream().mapToInt(Integer::intValue).sum();
         return new SimulationSnapshot.Metrics(avg, max, waiting, served, delivered, transfers, leftBehind, held,
                 headwayCv(), trains.size(), inDepot, stopsSkipped, carriedPast, trunkHeadwayCv(), depotRuns.size(),
-                reliefOverruns);
+                reliefOverruns, trainsInServiceByLine());
+    }
+
+    /** Trains running on each line, every line listed (0 when none runs); trains on depot runs are not in service. */
+    Map<String, Integer> trainsInServiceByLine() {
+        Map<String, Integer> byLine = new TreeMap<>();
+        for (String lineId : lines.keySet()) {
+            byLine.put(lineId, 0);
+        }
+        for (TrainState t : trains) {
+            byLine.merge(t.lineId, 1, Integer::sum);
+        }
+        return byLine;
     }
 
     /**

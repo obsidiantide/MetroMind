@@ -6,6 +6,8 @@ import com.metromind.kpi.MinuteKpi;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import java.util.Map;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 class KpiStoreIT extends InfrastructureIT {
@@ -29,6 +31,16 @@ class KpiStoreIT extends InfrastructureIT {
 
         assertThat(store.recent(10)).filteredOn(k -> k.minute() == BASE + 100)
                 .containsExactly(kpi(BASE + 100, "09:40", 45, 3));
+    }
+
+    @Test
+    void keepsTrainsInServicePerLine() {
+        // Below the minutes the ordering test writes, so it never shows up among its newest two.
+        MinuteKpi withFleet = new MinuteKpi(BASE + 150, "05:00", 9, 0, 0, 0.2, 40, 60, 0.1, 0, 0,
+                Map.of("RED", 5.5, "GREEN", 3.0));
+        store.save(withFleet);
+
+        assertThat(store.recent(10)).filteredOn(k -> k.minute() == BASE + 150).containsExactly(withFleet);
     }
 
     @Test

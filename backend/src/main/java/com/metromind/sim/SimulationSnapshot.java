@@ -1,7 +1,9 @@
 package com.metromind.sim;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 public record SimulationSnapshot(double simTime, String clock, String strategy, List<TrainView> trains,
                                  List<StationView> stations, List<SimEvent> recentEvents, Metrics metrics,
@@ -74,16 +76,35 @@ public record SimulationSnapshot(double simTime, String clock, String strategy, 
      *                           service (neither in service nor in a depot)
      * @param reliefOverruns     crew changes that took longer than planned because the relief driver was late (see
      *                           {@link ReliefOverrun}), since the engine started
+     * @param trainsInServiceByLine trains running on each line (every line of the network, 0 when none runs), so
+     *                           the fleet actually in service can be set against the line's fleet plan; empty in
+     *                           payloads written before it was added
      */
     public record Metrics(double averageDelaySeconds, double maxDelaySeconds, double totalWaiting,
                           double passengersServed, double passengersDelivered, double transfers,
                           double passengersLeftBehind, double passengersHeldAtEntrance,
                           double headwayCoefficientOfVariation, int trainsInService, int trainsInDepot,
                           int stopsSkipped, double passengersCarriedPast, Map<String, Double> trunkHeadwayCv,
-                          int trainsOnDepotRuns, int reliefOverruns) {
+                          int trainsOnDepotRuns, int reliefOverruns, Map<String, Integer> trainsInServiceByLine) {
 
         public Metrics {
             trunkHeadwayCv = trunkHeadwayCv == null ? Map.of() : Map.copyOf(trunkHeadwayCv);
+            // Sorted by line id so the JSON written to Kafka and Redis lists lines in a stable order.
+            trainsInServiceByLine = trainsInServiceByLine == null ? Map.of()
+                    : Collections.unmodifiableSortedMap(new TreeMap<>(trainsInServiceByLine));
+        }
+
+        /** Metrics without a per-line count of trains in service. */
+        public Metrics(double averageDelaySeconds, double maxDelaySeconds, double totalWaiting,
+                       double passengersServed, double passengersDelivered, double transfers,
+                       double passengersLeftBehind, double passengersHeldAtEntrance,
+                       double headwayCoefficientOfVariation, int trainsInService, int trainsInDepot,
+                       int stopsSkipped, double passengersCarriedPast, Map<String, Double> trunkHeadwayCv,
+                       int trainsOnDepotRuns, int reliefOverruns) {
+            this(averageDelaySeconds, maxDelaySeconds, totalWaiting, passengersServed, passengersDelivered, transfers,
+                    passengersLeftBehind, passengersHeldAtEntrance, headwayCoefficientOfVariation, trainsInService,
+                    trainsInDepot, stopsSkipped, passengersCarriedPast, trunkHeadwayCv, trainsOnDepotRuns,
+                    reliefOverruns, Map.of());
         }
 
         /** Metrics of a network with no train on a depot run. */

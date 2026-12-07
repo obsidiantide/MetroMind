@@ -92,6 +92,10 @@ public final class KpiAggregator {
             b.waitingMax = Math.max(b.waitingMax, metrics.totalWaiting());
             b.cvSum += metrics.headwayCoefficientOfVariation();
             b.metricSamples++;
+            metrics.trainsInServiceByLine().forEach((lineId, trains) -> {
+                b.lineTrainSums.merge(lineId, (double) trains, Double::sum);
+                b.lineSamples.merge(lineId, 1L, Long::sum);
+            });
         }
         return advance(Source.METRICS, simTime);
     }
@@ -172,7 +176,15 @@ public final class KpiAggregator {
         return new MinuteKpi(minute, MinuteKpi.clockOf(minute), b.trains.size(),
                 mean(b.delaySum, b.delaySamples), b.delaySamples == 0 ? 0 : b.delayMax,
                 mean(b.loadFactorSum, b.loadSamples), mean(b.waitingSum, b.metricSamples),
-                b.metricSamples == 0 ? 0 : b.waitingMax, mean(b.cvSum, b.metricSamples), b.delayAlerts, b.incidents);
+                b.metricSamples == 0 ? 0 : b.waitingMax, mean(b.cvSum, b.metricSamples), b.delayAlerts, b.incidents,
+                averageTrainsByLine(b));
+    }
+
+    /** Mean trains in service per line, over the metric samples that reported the line. */
+    private static Map<String, Double> averageTrainsByLine(Bucket b) {
+        Map<String, Double> averages = new TreeMap<>();
+        b.lineTrainSums.forEach((lineId, sum) -> averages.put(lineId, mean(sum, b.lineSamples.get(lineId))));
+        return averages;
     }
 
     private static double mean(double sum, long n) {
@@ -190,6 +202,8 @@ public final class KpiAggregator {
         double waitingMax = Double.NEGATIVE_INFINITY;
         double cvSum;
         long metricSamples;
+        final Map<String, Double> lineTrainSums = new TreeMap<>();
+        final Map<String, Long> lineSamples = new TreeMap<>();
         int delayAlerts;
         int incidents;
     }
