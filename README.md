@@ -200,14 +200,16 @@ cd frontend && npm run test:e2e     # browser smoke test (Playwright; package th
 ```
 
 Frontend component tests sit next to the components (`*.test.tsx`) and run against a mocked `api`, with shared
-network and snapshot fixtures in `frontend/test/`. They cover the KPI charts, the station and train drawer, the
+network and snapshot fixtures in `frontend/test/`. They cover the KPI and fleet plan charts, the station and train drawer, the
 map's projection and selection, and the benchmark page's submit, poll, cancel, ranking and CSV export flow.
 
 The browser smoke test (`frontend/e2e/`) runs the production build of the dashboard in Chromium against the
 backend jar on the `standalone` profile, both started by Playwright: it checks that the map draws every line and
 branch, that trains arrive over the live WebSocket feed, and that clicking a station opens its drawer with a
 departure board. A second test runs a delay what-if from the control panel, checks that the best strategy's extra
-wait is drawn on the map with its legend, switches the map to another strategy's row and hides the layer. Run `mvn -B -DskipTests package` in `backend/` and `npm run build` in `frontend/` first; servers
+wait is drawn on the map with its legend, switches the map to another strategy's row and hides the layer. A third
+waits for the first simulated minute to close and checks that the fleet plan chart draws every line. Run
+`mvn -B -DskipTests package` in `backend/` and `npm run build` in `frontend/` first; servers
 already listening on ports 8080 and 3000 are reused outside CI. CI runs it as its own job and keeps the Playwright
 traces of a failed run.
 
@@ -764,7 +766,9 @@ memory.
 
 `TelemetryKpiConsumer` (consumer group `metromind-kpi`) reads the three telemetry topics and folds them into one
 row per minute of simulated time: trains reporting, mean and worst lateness, mean load factor, mean and peak
-passengers waiting, mean headway CV, delay alerts raised and incidents started. It only depends on the topics, so
+passengers waiting, mean headway CV, delay alerts raised and incidents started, plus the mean number of trains in
+service on each line (`averageTrainsByLine`, from the per-line `trainsInServiceByLine` the engine adds to every
+network-metrics sample; trains on depot access runs are not in service). It only depends on the topics, so
 it can run in an instance of its own. Kafka spreads trains over partitions, so messages arrive slightly out of
 order, and each topic has its own listener, so one topic can fall minutes behind another. The aggregator keeps a
 watermark per topic: a minute stays open until both per-tick topics (positions and network metrics) are 30 s past
@@ -784,11 +788,21 @@ and the last 24 hours are kept in memory.
 GET /api/kpis?limit=1
 [{ "minute": 485, "clock": "08:05", "trainsReporting": 18, "averageDelaySeconds": 12.4, "maxDelaySeconds": 96.0,
    "averageLoadFactor": 0.41, "averageWaiting": 1310.5, "maxWaiting": 1342.0, "averageHeadwayCv": 0.08,
-   "delayAlerts": 0, "incidents": 0 }]
+   "delayAlerts": 0, "incidents": 0, "averageTrainsByLine": { "BLUE": 6.0, "RED": 9.6 } }]
 ```
+
+Minutes aggregated before the per-line count existed read back with an empty `averageTrainsByLine` (the column,
+added by `V9__minute_kpi_trains_by_line.sql`, defaults to `{}`, and older telemetry payloads simply lack the field).
 
 The dashboard charts the last hour of these minutes, refreshed every 6 s: average and worst train delay, and
 average and peak passengers waiting network-wide. Hover a column to read every value for that minute.
+
+Next to them, the **fleet plan chart** sets each line's planned trains against those actually running over the last
+simulated day (`GET /api/kpis?limit=1440`), one point per five minutes. The planned series is the line's
+`fleetPlan` period in force at each minute (its `trainCount` when it has no plan), worked out in the browser the same
+way the engine does; the running series is the minute KPIs' `averageTrainsByLine`. The gap between the two shows
+the lag of depot access runs when a peak starts, trains held back for overload under `ADAPTIVE_DISPATCH`, or spares
+brought out on top of the plan. Minutes that did not report a line are left out rather than drawn as zero trains.
 
 The map's legend lists every line in its colour. A ring line is marked ↻ or ↺ for the way its trains turn on the
 north-up map, and arrows along its track point the way they run, so the two directions of a ring sharing one
