@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ControlPanel, type WhatIfRequest } from "@/components/ControlPanel";
 import { DetailDrawer, type Selection, type TrainWhatIf } from "@/components/DetailDrawer";
 import { IncidentTimeline } from "@/components/IncidentTimeline";
+import { FleetChart } from "@/components/FleetChart";
 import { KpiCharts } from "@/components/KpiCharts";
 import { MetroMap, type WaitHeat } from "@/components/MetroMap";
 import { api } from "@/lib/api";
@@ -76,6 +77,7 @@ export default function Home() {
         )}
         {snapshot && <IncidentTimeline snapshot={snapshot} />}
         <KpiCharts />
+        {network && <FleetChart network={network} />}
         <section className="panel">
           {error && <p style={{ color: "var(--bad)" }}>Backend unreachable: {error}</p>}
           {network && (
