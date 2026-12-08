@@ -6,6 +6,7 @@ import com.metromind.network.MetroNetwork;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -37,11 +38,14 @@ class DepotAccessRunsTest {
         assertThat(metrics.trainsOnDepotRuns()).isEqualTo(1);
         assertThat(metrics.trainsInService()).isEqualTo(2);
         assertThat(metrics.trainsInDepot()).isZero();
+        assertThat(metrics.trainsInServiceByLine()).as("a train on its access run is not in service yet")
+                .containsExactly(Map.entry("L1", 2));
 
         engine.run(5 * 60, 1);
         assertThat(engine.trains()).extracting(TrainState::id).containsExactly("L1-1", "L1-2", "L1-3");
         assertThat(engine.trainsOnDepotRuns("L1")).isZero();
         assertThat(engine.snapshot().metrics().trainsOnDepotRuns()).isZero();
+        assertThat(engine.snapshot().metrics().trainsInServiceByLine()).containsExactly(Map.entry("L1", 3));
         List<SimEvent> dispatched = events(engine, SimEvent.Type.TRAIN_DISPATCHED);
         assertThat(dispatched).hasSize(1);
         assertThat(dispatched.get(0).simTime()).isGreaterThanOrEqualTo(7 * 3600 + 34 * 60);

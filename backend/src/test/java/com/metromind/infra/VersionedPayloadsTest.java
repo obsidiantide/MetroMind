@@ -101,6 +101,31 @@ class VersionedPayloadsTest {
     }
 
     @Test
+    void readsNetworkMetricsWrittenBeforeTheFleetWasCountedPerLine() throws Exception {
+        String before = """
+                {"schemaVersion": 2, "simTime": 5,
+                 "metrics": {"averageDelaySeconds": 12, "totalWaiting": 40, "trainsInService": 4}}
+                """;
+
+        var m = payloads.read(before, VersionedPayloads.Kind.NETWORK_METRICS,
+                KafkaSnapshotPublisher.NetworkMetrics.class);
+
+        assertThat(m.metrics().trainsInService()).isEqualTo(4);
+        assertThat(m.metrics().trainsInServiceByLine()).isEmpty();
+    }
+
+    @Test
+    void writesTrainsInServicePerLineInLineOrder() throws Exception {
+        var metrics = new SimulationSnapshot.Metrics(0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, Map.of(), 0, 0,
+                Map.of("RED", 4, "GREEN", 2));
+        String json = payloads.write(new KafkaSnapshotPublisher.NetworkMetrics(5, metrics));
+
+        assertThat(json).contains("\"trainsInServiceByLine\":{\"GREEN\":2,\"RED\":4}");
+        assertThat(payloads.read(json, VersionedPayloads.Kind.NETWORK_METRICS,
+                KafkaSnapshotPublisher.NetworkMetrics.class).metrics()).isEqualTo(metrics);
+    }
+
+    @Test
     void rejectsAPayloadThatIsNotAnObject() {
         assertThatThrownBy(() -> payloads.read("[1, 2]", VersionedPayloads.Kind.EVENT, Object.class))
                 .isInstanceOf(JsonProcessingException.class)
