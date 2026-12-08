@@ -32,7 +32,7 @@ network, makes two copies per strategy, injects the delay into one, simulates bo
 - extra passenger-minutes spent on board, and the total (wait + on board);
 - headway regularity (coefficient of variation) at the end of the horizon;
 - recovery time: how long until headways are back to the baseline's regularity for good (see below);
-- the strategy with the lowest total passenger travel time (platform wait + time on board).
+- the strategy with the lowest total passenger travel time (platform wait + time on board, or walking out of a stuck train).
 
 **Can a delay reduce waiting?** Platform waiting alone, yes, and that is why it is not the yardstick. When a
 train is late its followers catch up and pick passengers up sooner, so people move from the platform onto
@@ -217,8 +217,8 @@ Unit and API tests run on the `standalone` profile with no infrastructure. The `
 `backend/src/test/java/com/metromind/it` start the application against the same images as `docker-compose.yml`
 (PostGIS, Redis, Kafka) via Testcontainers and check the adapters for real: Flyway migrations, incident and
 what-if history in JSONB, the KPI upsert, PostGIS station search against the haversine reference, the Redis
-snapshot cache and replay window, and telemetry flowing through Kafka into stored per-minute KPIs. The containers
-are started once and shared by every integration test.
+snapshot cache and replay window, telemetry flowing through Kafka into stored per-minute KPIs, and a corrupted
+minute rebuilt from the retained topics. The containers are started once and shared by every integration test.
 
 ## API
 
@@ -254,6 +254,9 @@ are started once and shared by every integration test.
 | GET | `/api/incidents/analyses?limit=10` | Past what-if analyses with their full reports, newest first |
 | GET | `/api/kpis?limit=60` | Per-minute KPIs aggregated from telemetry, oldest first |
 | GET | `/api/kpis/status` | KPI aggregation watermark per telemetry topic, open minutes, late samples |
+| POST | `/api/kpis/rebuild?fromMinute=480&toMinute=540` | Re-aggregate a range of minutes from the retained Kafka telemetry (`202`, poll `Location`) |
+| GET | `/api/kpis/rebuild/{id}` | Rebuild status, progress and, once done, the minutes it rewrote |
+| GET | `/api/kpis/rebuild` | Rebuilds still kept, newest first |
 | GET | `/api/replay/range` | Span of simulated time that can be replayed (`204` before the first snapshot) |
 | GET | `/api/replay?at=29000` | Snapshot as it was at a past simulated time |
 | POST | `/api/simulation/pause` / `resume` | Pause or resume the clock |
@@ -473,6 +476,27 @@ ends. The same stretch cut again (from either end) extends the outage. It is lis
 `POWER_FAILURE` of the line described as the stretch, and the history keeps the stretch in its `detail` (`R5-R7`).
 The what-if endpoint takes the same body; the *Closures* panel's "Whole line" select picks the two ends of a feeder
 section instead, and half the power failures benchmarks draw are sectional, over one to three sections.
+
+**Detraining.** Passengers are not kept on a dead train forever. A train that stands still *between* two stations,
+because its line or section has no current, it broke down or a delay was injected while it was running, for
+`metromind.sim.detrain-after-seconds` (default 900, i.e. 15 minutes; 0 never detrains) is emptied: everyone on board
+is led off and walks along the tunnel to the nearer of the two platforms, judged by how far through the run the
+train stopped. The walk covers that share of the straight-line distance between the stations at 0.8 m/s, a slow
+single-file pace along the track walkway, so a train stuck a third of the way along a 1.1 km run sends its passengers
+back to the platform it left about 7.5 minutes later. On arrival each passenger either finishes the trip there (it was
+their destination) or joins the queue for their route from that station, like someone entering it but without
+waiting at a full entrance. Passengers who walk to a platform of a dead stretch wait there for the power with
+everyone else. The train stays where it is and runs on empty once it can move. A train standing at a platform is
+never detrained: its passengers can already get off, and the model keeps them aboard as before.
+
+The timer counts uninterrupted standing between stations and restarts once the train moves, so two short stops in
+a row never add up. Nothing is random, so what-if copies and benchmark runs detrain exactly the same passengers
+at the same time; both inherit the live engine's threshold (times-of-day benchmarks set it on each period's fresh
+engine). Each detrainment emits a `PASSENGERS_DETRAINED` event naming the train, the count and the platform; the
+snapshot's `metrics.passengersDetrained` counts everyone detrained so far and `metrics.passengersWalking` those still
+in the tunnels, and the dashboard shows both when there are any. Time spent walking counts as travel time: the
+what-if outcomes' extra ride time and the benchmark's total-travel-time ranking add walking passenger-seconds to
+time on board, so emptying a train never looks like a saving in travel time.
 
 ### What-if for closures
 
@@ -793,6 +817,40 @@ GET /api/kpis?limit=1
 
 Minutes aggregated before the per-line count existed read back with an empty `averageTrainsByLine` (the column,
 added by `V9__minute_kpi_trains_by_line.sql`, defaults to `{}`, and older telemetry payloads simply lack the field).
+
+**Rebuilding minutes from the backlog.** The telemetry topics keep their messages for Kafka's retention period, so
+minutes stored by a buggy aggregation, or closed with samples missing because a topic lagged too far, can be
+recomputed after the fix:
+
+```http
+POST /api/kpis/rebuild?fromMinute=480&toMinute=540      → 202 Accepted, Location: /api/kpis/rebuild/{id}
+```
+
+`KafkaTelemetryBacklog` reads the three topics from their first retained offset up to the end offsets of the moment
+the job starts, with a consumer assigned to every partition that joins no group and commits nothing, so the live
+`metromind-kpi` group is untouched. Only messages in the range are kept in memory (at most 360 minutes per job).
+`KpiRebuild` then sorts them by simulated time (then topic, then train) and feeds them through a fresh
+`KpiAggregator`, the same code as the live path, so every KPI keeps one definition. With the whole range in hand
+nothing is ever late: the result is what a consumer without lag would have stored, and it is the same whatever
+order Kafka returns partitions in. Rebuilt minutes overwrite the stored ones through the usual upsert.
+
+Three rules keep a rebuild from making things worse:
+
+- only minutes the live pipeline has already closed can be rebuilt (`409` otherwise): live samples for a closed
+  minute are dropped as late, so the two writers never race on one row;
+- if retention has trimmed a partition (its first retained offset is above zero), the minute of its first retained
+  message and everything before are skipped and counted as `minutesIncomplete`, since samples may be missing;
+- minutes with no retained telemetry are left as stored rather than emptied.
+
+One rebuild runs at a time (`409` while one is queued or running). Without Kafka (`standalone`) there is no backlog
+and the endpoint answers `409`. The job reports how many messages it has read, then how many it has aggregated, and
+finally the minutes it rewrote:
+
+```json
+{ "status": "SUCCEEDED", "fromMinute": 480, "toMinute": 484, "phase": "AGGREGATING", "messagesRead": 412870,
+  "messagesAggregated": 7695, "result": { "minutesRebuilt": 3, "minutesIncomplete": 2, "messagesMalformed": 0,
+  "rebuilt": [482, 483, 484] } }
+```
 
 The dashboard charts the last hour of these minutes, refreshed every 6 s: average and worst train delay, and
 average and peak passengers waiting network-wide. Hover a column to read every value for that minute.

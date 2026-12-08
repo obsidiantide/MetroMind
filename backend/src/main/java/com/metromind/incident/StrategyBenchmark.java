@@ -143,7 +143,7 @@ public final class StrategyBenchmark {
         // Measured once up front: taking a snapshot updates the engine's overload alerts.
         double startBoarded = live.snapshot().metrics().passengersServed();
         double startWait = totalWaitSeconds(live);
-        double startRide = live.passengerRideSeconds();
+        double startRide = live.passengerRideAndWalkSeconds();
         int totalRuns = totalRuns(scenarios.size(), strategies.size());
         int completedRuns = 0;
         List<BenchmarkReport.StrategyRanking> unranked = new ArrayList<>();
@@ -184,7 +184,7 @@ public final class StrategyBenchmark {
                 double boarded = run.snapshot().metrics().passengersServed() - startBoarded;
                 double waited = totalWaitSeconds(run) - startWait;
                 waits.add(boarded > 0 ? waited / boarded : 0);
-                travels.add((waited + run.passengerRideSeconds() - startRide) / 60.0);
+                travels.add((waited + run.passengerRideAndWalkSeconds() - startRide) / 60.0);
                 run.trunkHeadwayCv().forEach((line, cv) -> trunkCvSum.merge(line, cv, Double::sum));
                 for (ShortTurn turn : run.shortTurnsSince(injectedAt)) {
                     turnsByStation.merge(turn.stationId(), 1, Integer::sum);

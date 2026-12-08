@@ -69,6 +69,13 @@ export default function Home() {
                 <span>late reliefs</span>
               </div>
             )}
+            {(m.passengersDetrained ?? 0) > 0 && (
+              <div className="kpi"
+                   title="Passengers led off trains stuck between stations, walking along the tunnel to the nearer platform">
+                <b>{Math.round(m.passengersDetrained ?? 0)}</b>
+                <span>detrained · {Math.round(m.passengersWalking ?? 0)} still walking</span>
+              </div>
+            )}
             <div className="kpi">
               <b>{m.trainsInService}</b>
               <span>trains in service{fleetBesidesService(m)}</span>

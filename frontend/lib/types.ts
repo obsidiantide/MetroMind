@@ -88,6 +88,10 @@ export interface Snapshot {
     trainsOnDepotRuns?: number;
     /** Crew changes that overran because the relief driver was late; absent from older snapshots. */
     reliefOverruns?: number;
+    /** Passengers led off trains stuck between stations, so far; absent from older snapshots. */
+    passengersDetrained?: number;
+    /** Detrained passengers still walking along a tunnel to a platform; absent from older snapshots. */
+    passengersWalking?: number;
   };
 }
 export interface ShortTurn {

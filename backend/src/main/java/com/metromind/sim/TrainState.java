@@ -42,6 +42,8 @@ public final class TrainState {
     long runsStarted;
     /** Platform calls the train has made (dwells started); numbers its dwell variability draws. */
     long callsMade;
+    /** Seconds the train has stood still between two stations, without current or blocked; 0 once it moves. */
+    double stoppedBetweenStations;
     final List<Double> arrivals = new ArrayList<>();
 
     TrainState(String id, String lineId, String patternId, int capacity, int stationCount) {
@@ -71,6 +73,7 @@ public final class TrainState {
         t.skippedLastStop = skippedLastStop;
         t.runsStarted = runsStarted;
         t.callsMade = callsMade;
+        t.stoppedBetweenStations = stoppedBetweenStations;
         t.doorFaultPending = doorFaultPending;
         t.doorFaultActive = doorFaultActive;
         t.doorFaultSince = doorFaultSince;

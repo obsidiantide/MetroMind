@@ -43,7 +43,8 @@ public class InMemoryStationLocator implements StationLocator {
                         .thenComparing(d -> d.station().id()));
     }
 
-    static double haversineMeters(double lat1, double lon1, double lat2, double lon2) {
+    /** Great-circle distance between two WGS84 points, metres. */
+    public static double haversineMeters(double lat1, double lon1, double lat2, double lon2) {
         double dLat = Math.toRadians(lat2 - lat1);
         double dLon = Math.toRadians(lon2 - lon1);
         double a = Math.pow(Math.sin(dLat / 2), 2)

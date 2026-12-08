@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -138,6 +139,11 @@ public final class KpiAggregator {
     /** The newest simulated time seen per source, for sources that have delivered at least one message. */
     public synchronized Map<Source, Double> watermarks() {
         return Map.copyOf(watermarks);
+    }
+
+    /** The newest minute closed so far; empty before the first one closes. */
+    public synchronized OptionalLong lastClosedMinute() {
+        return lastClosedMinute == Long.MIN_VALUE ? OptionalLong.empty() : OptionalLong.of(lastClosedMinute);
     }
 
     /** Number of minutes currently open. */

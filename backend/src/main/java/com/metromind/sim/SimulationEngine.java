@@ -1,6 +1,7 @@
 package com.metromind.sim;
 
 import com.metromind.network.Branch;
+import com.metromind.network.InMemoryStationLocator;
 import com.metromind.network.Line;
 import com.metromind.network.LineTrack;
 import com.metromind.network.MetroNetwork;
@@ -125,6 +126,13 @@ public final class SimulationEngine {
     private RunTimeVariability variability = RunTimeVariability.NONE;
     private DwellVariability dwellVariability = DwellVariability.NONE;
     private ReliefOverrun reliefOverrun = ReliefOverrun.NONE;
+    private Detrainment detrainment = Detrainment.NONE;
+    /** Passengers detrained from stuck trains who are still walking to a platform, oldest first. */
+    private final List<Evacuation> evacuations = new ArrayList<>();
+    /** Integral of passengers walking out of stuck trains over time (passenger-seconds). */
+    private double walkSeconds;
+    /** Passengers detrained from stuck trains so far. */
+    private double passengersDetrained;
     private double simTime;
     private boolean recordArrivals;
     /** Integral of passengers on board over time, all trains (passenger-seconds). */
@@ -264,6 +272,10 @@ public final class SimulationEngine {
         this.variability = other.variability;
         this.dwellVariability = other.dwellVariability;
         this.reliefOverrun = other.reliefOverrun;
+        this.detrainment = other.detrainment;
+        other.evacuations.forEach(e -> this.evacuations.add(e.copy()));
+        this.walkSeconds = other.walkSeconds;
+        this.passengersDetrained = other.passengersDetrained;
         this.simTime = other.simTime;
         this.recordArrivals = other.recordArrivals;
         this.rideSeconds = other.rideSeconds;
@@ -390,6 +402,7 @@ public final class SimulationEngine {
             rideSeconds += t.passengers * dt;
             advance(t, dt);
         }
+        advanceEvacuations(dt);
         advanceDepotRuns(dt);
         returnSurplusTrains();
         if (simTime >= nextDispatchCheck - 1e-9) {
@@ -435,6 +448,16 @@ public final class SimulationEngine {
     }
 
     private void advance(TrainState t, double dt) {
+        boolean powerless = powerOff.containsKey(t.lineId) || onDeadSection(t);
+        if (t.phase == TrainPhase.RUNNING && (t.blockedRemaining > 0 || powerless)) {
+            t.stoppedBetweenStations += dt;
+            if (detrainment.enabled() && t.stoppedBetweenStations >= detrainment.afterSeconds() - 1e-9
+                    && t.passengers > 1e-9) {
+                detrain(t);
+            }
+        } else {
+            t.stoppedBetweenStations = 0;
+        }
         if (t.blockedRemaining > 0) {
             t.blockedRemaining -= dt;
             if (t.blockedRemaining <= 0 && t.failed) {
@@ -443,7 +466,7 @@ public final class SimulationEngine {
             }
             return;
         }
-        if (powerOff.containsKey(t.lineId) || onDeadSection(t)) {
+        if (powerless) {
             return; // no traction current: the train stands where it is, doors and all
         }
         switch (t.phase) {
@@ -464,6 +487,66 @@ public final class SimulationEngine {
                 t.segmentElapsed = advanceToCrossing(t, t.segmentElapsed + dt);
                 if (t.segmentElapsed >= t.segmentDuration) {
                     arrive(t);
+                }
+            }
+        }
+    }
+
+    /**
+     * Detrains a train that has stood between two stations for {@link Detrainment#afterSeconds()}: everyone on board
+     * gets off and walks along the tunnel to the nearer of the platform the train left and the one it was heading
+     * for, judged by how far through the run it stopped. The walk takes the straight-line distance between the two
+     * stations, times the share of it still to cover, at {@link Detrainment#walkMetersPerSecond()}. The train stays
+     * where it is, empty, and carries on when it can move again.
+     */
+    private void detrain(TrainState t) {
+        ServicePattern p = pattern(t);
+        String behind = p.stationAtStop(t.stop);
+        String ahead = p.stationAtStop((t.stop + 1) % p.loopLength());
+        double progress = t.segmentDuration > 0 ? Math.min(1, t.segmentElapsed / t.segmentDuration) : 0;
+        boolean forward = progress > 0.5;
+        String stationId = forward ? ahead : behind;
+        Station a = network.station(behind);
+        Station b = network.station(ahead);
+        double meters = InMemoryStationLocator.haversineMeters(a.lat(), a.lon(), b.lat(), b.lon())
+                * (forward ? 1 - progress : progress);
+        Evacuation e = new Evacuation(t.id, t.lineId, stationId, t.onboard, detrainment.walkSeconds(meters));
+        evacuations.add(e);
+        java.util.Arrays.fill(t.onboard, 0);
+        t.passengers = 0;
+        passengersDetrained += e.total;
+        emit(SimEvent.Type.PASSENGERS_DETRAINED, t.id, "%.0f passengers detrained from train %s after %.0f s stuck, walking to %s"
+                .formatted(e.total, t.id, t.stoppedBetweenStations, network.station(stationId).name()));
+    }
+
+    /**
+     * Walks detrained passengers on; those reaching their platform finish their trip there if it is their
+     * destination and otherwise join the queue for the route from that station, like passengers entering it
+     * (bypassing the entrance, as passengers changing lines do). Passengers who cannot reach their destination from
+     * there leave the network at that station.
+     */
+    private void advanceEvacuations(double dt) {
+        for (Iterator<Evacuation> it = evacuations.iterator(); it.hasNext(); ) {
+            Evacuation e = it.next();
+            walkSeconds += e.total * dt;
+            e.remainingSeconds -= dt;
+            if (e.remainingSeconds > 1e-9) {
+                continue;
+            }
+            it.remove();
+            StationState st = stations.get(e.stationId);
+            int here = routes.index(e.stationId);
+            for (int d = 0; d < e.passengers.length; d++) {
+                double amount = e.passengers[d];
+                if (amount <= 0) {
+                    continue;
+                }
+                StationState.QueueKey queue = routes.entryQueue(here, d);
+                double[] waiting = queue == null ? null : st.waiting.get(queue);
+                if (waiting == null) {
+                    st.delivered += amount;
+                } else {
+                    waiting[d] += amount;
                 }
             }
         }
@@ -2179,7 +2262,7 @@ public final class SimulationEngine {
         int inDepot = depot.values().stream().mapToInt(Integer::intValue).sum();
         return new SimulationSnapshot.Metrics(avg, max, waiting, served, delivered, transfers, leftBehind, held,
                 headwayCv(), trains.size(), inDepot, stopsSkipped, carriedPast, trunkHeadwayCv(), depotRuns.size(),
-                reliefOverruns, trainsInServiceByLine());
+                reliefOverruns, passengersDetrained, passengersWalking(), trainsInServiceByLine());
     }
 
     /** Trains running on each line, every line listed (0 when none runs); trains on depot runs are not in service. */
@@ -2314,6 +2397,30 @@ public final class SimulationEngine {
 
     /** Crew changes that overran their planned time since the engine started. */
     public int reliefOverruns() { return reliefOverruns; }
+    public Detrainment detrainment() { return detrainment; }
+
+    /**
+     * Detrains trains that stand between stations for longer than {@code detrainment} allows, from now on; copies
+     * made afterwards inherit it. A train already stuck counts the time it has stood so far.
+     */
+    public void setDetrainment(Detrainment detrainment) { this.detrainment = detrainment; }
+
+    /** Passengers detrained from trains stuck between stations since the engine started. */
+    public double passengersDetrained() { return passengersDetrained; }
+
+    /** Passengers detrained from stuck trains who are still walking along a tunnel to a platform. */
+    public double passengersWalking() {
+        return evacuations.stream().mapToDouble(e -> e.total).sum();
+    }
+
+    /** Passenger-seconds spent walking out of stuck trains to a platform so far. */
+    public double passengerWalkSeconds() { return walkSeconds; }
+
+    /**
+     * Passenger-seconds spent on board or walking out of a stuck train so far: the part of travel time that is not
+     * waiting. Detraining moves passengers from the first to the second, so travel-time comparisons use this sum.
+     */
+    public double passengerRideAndWalkSeconds() { return rideSeconds + walkSeconds; }
     public MetroNetwork network() { return network; }
     public void setRecordArrivals(boolean record) { this.recordArrivals = record; }
     public List<TrainState> trains() { return List.copyOf(trains); }

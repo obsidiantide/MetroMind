@@ -107,10 +107,10 @@ public final class DelayPropagationAnalyzer {
         int affected = (int) trainImpacts.stream()
                 .filter(t -> t.extraDelaySeconds() >= AFFECTED_THRESHOLD_SECONDS).count();
         double max = trainImpacts.isEmpty() ? 0 : trainImpacts.get(0).extraDelaySeconds();
-        double extraRide = (perturbed.passengerRideSeconds() - baseline.passengerRideSeconds()) / 60.0;
+        double extraRide = (perturbed.passengerRideAndWalkSeconds() - baseline.passengerRideAndWalkSeconds()) / 60.0;
         return new DelayImpactReport.StrategyOutcome(strategy.name(), affected, max, totalExtra, totalAbs,
                 extraRide, totalExtra + extraRide,
-                totalAbs + (perturbed.passengerRideSeconds() - live.passengerRideSeconds()) / 60.0,
+                totalAbs + (perturbed.passengerRideAndWalkSeconds() - live.passengerRideAndWalkSeconds()) / 60.0,
                 perturbed.snapshot().metrics().headwayCoefficientOfVariation(), perturbed.trunkHeadwayCv(),
                 recovery.recoverySeconds(),
                 recovery.peakCvExcess(), perturbed.shortTurnsSince(injectedAt),

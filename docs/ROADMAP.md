@@ -81,7 +81,7 @@ Mark items `[x]` when merged.
       and benchmark scenarios
 - [x] Sectional power failure: only trains between two stations of a line lose power (a feeder section), the rest of
       the line keeps running up to the dead stretch
-- [ ] Passengers detrain from a train stuck between stations for longer than a threshold and walk to the nearest
+- [x] Passengers detrain from a train stuck between stations for longer than a threshold and walk to the nearest
       platform, so a long power failure empties trains instead of keeping passengers on board
 
 ### Optimisation and comparison
@@ -127,7 +127,7 @@ Mark items `[x]` when merged.
       in the snapshot
 - [x] Versioned snapshot payloads in Redis and Kafka telemetry, so replay and the KPI consumer read entries written
       before a snapshot field was added or renamed
-- [ ] Rebuild per-minute KPIs from the retained telemetry topics on demand (replay the Kafka backlog into a fresh
+- [x] Rebuild per-minute KPIs from the retained telemetry topics on demand (replay the Kafka backlog into a fresh
       `minute_kpi` range), e.g. after a fix to the aggregation
 
 ### Frontend
