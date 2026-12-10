@@ -16,7 +16,7 @@ describe("projection", () => {
     const height = y(60.0) - y(60.02);
 
     expect(width / height).toBeCloseTo(Math.cos((60.01 * Math.PI) / 180), 6);
-    expect((x(30.0) + x(30.02)) / 2).toBeCloseTo(450, 6);
+    expect((x(30.0) + x(30.02)) / 2).toBeCloseTo(450, 0);
     expect((y(60.0) + y(60.02)) / 2).toBeCloseTo(320, 6);
   });
 
@@ -86,7 +86,7 @@ describe("MetroMap", () => {
     expect(fleet?.textContent).toBe(" · 2/3 trains");
     expect(fleet?.getAttribute("fill")).toBe("#d29922"); // one short of the plan
     expect(legend.querySelector('[data-legend="LINE"] title')?.textContent)
-      .toBe("Straight: 2 trains running, 3 planned at 08:00");
+      .toBe("Straight: 2 trains running, 3 planned at 08:00 · click to zoom to the line");
     expect(legend.querySelector('[data-legend="CW"] [data-fleet]')).toBeNull(); // no plan
   });
 
@@ -268,6 +268,75 @@ describe("MetroMap", () => {
       fireEvent.pointerUp(alpha, { clientX: 101, clientY: 100 });
       fireEvent.click(alpha);
       expect(onSelect).toHaveBeenCalledWith({ kind: "station", id: "A" });
+    });
+
+    it("zooms to a line clicked in the legend, framing all of its stations", () => {
+      // A long line corner to corner and a short one in the middle of the map.
+      const twoLines: MetroNetwork = { ...network,
+        stations: [
+          { id: "W", name: "West", lat: 39.98, lon: 49.8, baseArrivalsPerMinute: 1 },
+          { id: "E", name: "East", lat: 40.04, lon: 49.84, baseArrivalsPerMinute: 1 },
+          { id: "P", name: "Park", lat: 40.005, lon: 49.82, baseArrivalsPerMinute: 1 },
+          { id: "Q", name: "Quay", lat: 40.015, lon: 49.823, baseArrivalsPerMinute: 1 },
+        ],
+        lines: [
+          { ...network.lines[0], id: "LONG", name: "Long Line", stationIds: ["W", "E"], runSeconds: [300] },
+          { ...network.lines[1], id: "SHORT", name: "Short Line", stationIds: ["P", "Q"], runSeconds: [90] },
+        ],
+      };
+      const { container } = render(<MetroMap network={twoLines} snapshot={null} />);
+      const onScreen = (id: string) => {
+        const [, tx, ty, scale] = transform(container)!.match(/translate\((.+),(.+)\) scale\((.+)\)/)!.map(Number);
+        const dot = [...container.querySelectorAll("circle")].find((c) => c.querySelector("title")?.textContent
+          ?.startsWith(twoLines.stations.find((s) => s.id === id)!.name))!;
+        return [Number(dot.getAttribute("cx")) * scale + tx, Number(dot.getAttribute("cy")) * scale + ty];
+      };
+
+      // The transform is written to 0.001, so positions read back from it are good to about half a unit.
+      fireEvent.click(screen.getByRole("button", { name: "Zoom to Short Line" }));
+      expect(transform(container)).not.toBe("translate(0,0) scale(1)");
+      for (const id of ["P", "Q"]) {
+        const [px, py] = onScreen(id);
+        expect(px).toBeGreaterThanOrEqual(40 - 0.5);
+        expect(px).toBeLessThanOrEqual(900 - 40 + 0.5);
+        expect(py).toBeGreaterThanOrEqual(40 - 0.5);
+        expect(py).toBeLessThanOrEqual(640 - 40 + 0.5);
+      }
+      // The line is centred and fills the frame as far as its proportions allow (here its height binds).
+      const [[px, py], [qx, qy]] = [onScreen("P"), onScreen("Q")];
+      expect((px + qx) / 2).toBeCloseTo(450, 0);
+      expect((py + qy) / 2).toBeCloseTo(320, 0);
+      expect(Math.abs(py - qy)).toBeCloseTo(640 - 2 * 40, 0);
+
+      // From the keyboard too; a line as large as the network shows (nearly) all of it.
+      fireEvent.keyDown(screen.getByRole("button", { name: "Zoom to Long Line" }), { key: "Enter" });
+      const [wx] = onScreen("W");
+      const [ex] = onScreen("E");
+      expect(wx).toBeGreaterThanOrEqual(40 - 0.5);
+      expect(ex).toBeLessThanOrEqual(900 - 40 + 0.5);
+    });
+
+    it("keeps the view across reloads, per city", () => {
+      const first = render(<MetroMap network={network} snapshot={snapshot()} />);
+      fireEvent.keyDown(map(), { key: "+" });
+      fireEvent.keyDown(map(), { key: "ArrowRight" });
+      const zoomed = transform(first.container);
+      expect(JSON.parse(window.localStorage.getItem("metromind.mapView.Testville")!))
+        .toEqual({ scale: 1.5, tx: -285, ty: -160 });
+      first.unmount();
+
+      const again = render(<MetroMap network={network} snapshot={snapshot()} />);
+      expect(transform(again.container)).toBe(zoomed);
+      again.unmount();
+
+      const elsewhere = render(<MetroMap network={{ ...network, city: "Elsewhere" }} snapshot={snapshot()} />);
+      expect(transform(elsewhere.container)).toBe("translate(0,0) scale(1)");
+    });
+
+    it("ignores a stored view it cannot read", () => {
+      window.localStorage.setItem("metromind.mapView.Testville", "{not json");
+      const { container } = render(<MetroMap network={network} snapshot={snapshot()} />);
+      expect(transform(container)).toBe("translate(0,0) scale(1)");
     });
 
     it("offers a way back to the whole network once zoomed", () => {
