@@ -207,7 +207,8 @@ The browser smoke test (`frontend/e2e/`) runs the production build of the dashbo
 backend jar on the `standalone` profile, both started by Playwright: it checks that the map draws every line and
 branch, that trains arrive over the live WebSocket feed, and that clicking a station opens its drawer with a
 departure board. A second test runs a delay what-if from the control panel, checks that the best strategy's extra
-wait is drawn on the map with its legend, switches the map to another strategy's row and hides the layer. Run `mvn -B -DskipTests package` in `backend/` and `npm run build` in `frontend/` first; servers
+wait is drawn on the map with its legend, switches the map to another strategy's row and hides the layer. Another zooms the map to a line from its legend and
+checks that the view survives a reload. Run `mvn -B -DskipTests package` in `backend/` and `npm run build` in `frontend/` first; servers
 already listening on ports 8080 and 3000 are reused outside CI. CI runs it as its own job and keeps the Playwright
 traces of a failed run.
 
@@ -856,6 +857,12 @@ For networks larger than Baku the map pans and zooms: the mouse wheel zooms abou
 pans, and with the map focused `+` and `-` zoom, the arrow keys pan and `0` shows the whole network again, as does
 the control in the top-right corner once zoomed. The legends stay in place, the view never pans past the network's
 edges, and on an unzoomed map the wheel still scrolls the page. A drag that ends on a station does not open it.
+
+Click a line in the legend (or focus it with Tab and press Enter) to zoom to that line: the view frames its main
+track and branches with a margin, centred, within the same 1–8× limits, and is shifted rather than pushed past the
+network's edge for a line near the rim. The current view is saved in the browser's local storage under
+`metromind.mapView.<city>` and restored on reload, so the place on a large network is not lost when the page or the
+backend restarts; another city's network starts from its own saved view, and an unreadable entry is ignored.
 
 Click a station or train on the map (or focus it with Tab and press Enter) to open a detail drawer. A station
 shows its lines, passengers waiting now and predicted in 15 minutes with the overload risk, the queue on each
