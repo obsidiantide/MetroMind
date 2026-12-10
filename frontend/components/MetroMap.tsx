@@ -6,7 +6,10 @@ import type {
 } from "react";
 import { boundFor, isBranchTerminal, patternStationIds, plannedTrains, ringTurn } from "@/lib/lines";
 import type { Branch, Line, MetroNetwork, Snapshot, Station } from "@/lib/types";
-import { WHOLE_NETWORK, panBy, viewportTransform, zoomAt, type Viewport } from "@/lib/viewport";
+import {
+  WHOLE_NETWORK, boundingBox, fitBox, panBy, parseViewport, viewportStorageKey, viewportTransform, zoomAt,
+  type Viewport,
+} from "@/lib/viewport";
 
 const W = 900;
 const H = 640;
@@ -17,6 +20,8 @@ const KEY_ZOOM = 1.5;
 const KEY_PAN_UNITS = 60;
 /** Pointer travel before a press on the map becomes a drag rather than a click. */
 const DRAG_THRESHOLD_PX = 4;
+/** Room left around a line when the map zooms to it from the legend, in frame units. */
+const LINE_FIT_MARGIN = 40;
 const RISK_COLOR = { LOW: "#3fb950", MEDIUM: "#d29922", HIGH: "#f85149" } as const;
 
 /** Extra passenger-minutes of waiting per station from one strategy's what-if outcome, drawn as a heat layer. */
@@ -90,6 +95,15 @@ export function pointsAlong(points: [number, number][], fractions: number[]): { 
 
 const TURN_ARROW = { clockwise: "↻", anticlockwise: "↺" } as const;
 
+/** The browser's local storage, or null where there is none or it is blocked (private mode, server rendering). */
+function localStore(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 /** Keyboard and pointer props that make a map element pick `target` when activated. */
 function selectable(target: Selection, selected: Selection | null, onSelect: (s: Selection) => void) {
   const isSelected = selected?.kind === target.kind && selected.id === target.id;
@@ -127,7 +141,23 @@ export function MetroMap({ network, snapshot, selected = null, onSelect = () => 
   // Pan and zoom: wheel zooms about the pointer, dragging pans, and with the map focused + / - zoom, the arrow keys
   // pan and 0 shows the whole network again. Legends stay put; only the network moves.
   const svgRef = useRef<SVGSVGElement>(null);
-  const [view, setView] = useState<Viewport>(WHOLE_NETWORK);
+  // The view is kept per city in local storage, so a reload (or the live feed restarting) does not lose the user's
+  // place on a large network.
+  const storageKey = viewportStorageKey(network.city);
+  const [view, setView] = useState<Viewport>(() => {
+    try {
+      return parseViewport(localStore()?.getItem(storageKey) ?? null, W, H) ?? WHOLE_NETWORK;
+    } catch {
+      return WHOLE_NETWORK;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStore()?.setItem(storageKey, JSON.stringify(view));
+    } catch {
+      // Storage full or blocked: the view simply is not remembered.
+    }
+  }, [storageKey, view]);
   const viewRef = useRef(view);
   viewRef.current = view;
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
@@ -203,6 +233,25 @@ export function MetroMap({ network, snapshot, selected = null, onSelect = () => 
     e.preventDefault();
     setView(move);
   };
+  /** The view that frames one line: its main track and branches, as drawn. */
+  const lineView = (line: Line): Viewport => {
+    const points = [trackPoints(line, station), ...(line.branches ?? []).map((b) => branchPoints(b, station))]
+      .flat()
+      .map(([lon, lat]): [number, number] => [x(lon), y(lat)]);
+    const box = boundingBox(points);
+    return box ? fitBox(box, W, H, LINE_FIT_MARGIN) : WHOLE_NETWORK;
+  };
+  const zoomToLineProps = (line: Line) => ({
+    role: "button",
+    tabIndex: 0,
+    className: "selectable",
+    "aria-label": `Zoom to ${line.name}`,
+    onClick: () => setView(lineView(line)),
+    onKeyDown: (e: ReactKeyboardEvent) => {
+      // Stop the key reaching the map, whose own shortcuts would otherwise act on it too.
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); setView(lineView(line)); }
+    },
+  });
   const resetProps = {
     role: "button",
     tabIndex: 0,
@@ -337,7 +386,7 @@ export function MetroMap({ network, snapshot, selected = null, onSelect = () => 
             ? { running: snapshot.trains.filter((t) => t.lineId === l.id).length, planned: plannedTrains(l, snapshot.simTime) }
             : null;
           return (
-            <g key={l.id} transform={`translate(0,${i * 16})`} data-legend={l.id}>
+            <g key={l.id} transform={`translate(0,${i * 16})`} data-legend={l.id} {...zoomToLineProps(l)}>
               <line x1={0} y1={-3} x2={18} y2={-3} stroke={l.color} strokeWidth={5} strokeLinecap="round" />
               <text x={26} y={0}>
                 {turn ? `${l.name} ${TURN_ARROW[turn]}` : l.name}
@@ -347,10 +396,14 @@ export function MetroMap({ network, snapshot, selected = null, onSelect = () => 
                   </tspan>
                 )}
               </text>
-              {turn && <title>{`${l.name}: trains run ${turn} round the ring`}</title>}
-              {fleet && !turn && (
-                <title>{`${l.name}: ${fleet.running} trains running, ${fleet.planned} planned at ${snapshot!.clock.slice(0, 5)}`}</title>
-              )}
+              <title>
+                {turn
+                  ? `${l.name}: trains run ${turn} round the ring`
+                  : fleet
+                    ? `${l.name}: ${fleet.running} trains running, ${fleet.planned} planned at ${snapshot!.clock.slice(0, 5)}`
+                    : l.name}
+                {" · click to zoom to the line"}
+              </title>
             </g>
           );
         })}
