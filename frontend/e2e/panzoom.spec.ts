@@ -32,3 +32,25 @@ test("the map zooms with the wheel, pans by dragging and returns to the whole ne
   await page.keyboard.press("0");
   await expect(content).toHaveAttribute("transform", "translate(0,0) scale(1)");
 });
+
+test("a line in the legend zooms the map to it, and the view survives a reload", async ({ page }) => {
+  await page.goto("/");
+  const map = page.getByRole("img", { name: "Metro network map" });
+  const content = map.locator("[data-viewport]");
+  await expect(content).toHaveAttribute("transform", "translate(0,0) scale(1)");
+
+  const legendEntries = map.getByRole("button", { name: /^Zoom to / });
+  await expect(legendEntries.first()).toBeVisible();
+  // Baku's last line (Purple) covers only part of the network, so zooming to it must zoom in.
+  await legendEntries.last().click();
+  await expect(content).not.toHaveAttribute("transform", "translate(0,0) scale(1)");
+  const lineView = await content.getAttribute("transform");
+  await expect(map.getByRole("button", { name: "Reset map view" })).toBeVisible();
+
+  await page.reload();
+  await expect(map.locator("[data-viewport]")).toHaveAttribute("transform", lineView!);
+
+  await map.getByRole("button", { name: "Reset map view" }).click();
+  await page.reload();
+  await expect(map.locator("[data-viewport]")).toHaveAttribute("transform", "translate(0,0) scale(1)");
+});

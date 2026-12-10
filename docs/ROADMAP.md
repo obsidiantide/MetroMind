@@ -146,4 +146,4 @@ Mark items `[x]` when merged.
 - [x] Pan and zoom the map (wheel, drag, keyboard) for networks larger than Baku
 - [x] Inject a delay, breakdown or door fault and run its what-if straight from a train's detail drawer
 - [ ] Fleet plan chart: planned vs running trains per line over the day, next to the KPI charts
-- [ ] Zoom the map to a line by clicking it in the legend, and keep the map view across reloads
+- [x] Zoom the map to a line by clicking it in the legend, and keep the map view across reloads
