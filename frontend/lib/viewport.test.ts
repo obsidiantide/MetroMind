@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { MAX_SCALE, WHOLE_NETWORK, clampViewport, panBy, viewportTransform, zoomAt } from "@/lib/viewport";
+import {
+  MAX_SCALE, WHOLE_NETWORK, boundingBox, clampViewport, fitBox, panBy, parseViewport, viewportStorageKey,
+  viewportTransform, zoomAt,
+} from "@/lib/viewport";
 
 const [W, H] = [900, 640];
 
@@ -34,5 +37,35 @@ describe("map viewport", () => {
   it("clamps a stored view and writes it as an SVG transform", () => {
     expect(clampViewport({ scale: 20, tx: 10, ty: -1e6 }, W, H)).toEqual({ scale: MAX_SCALE, tx: 0, ty: -H * 7 });
     expect(viewportTransform({ scale: 1.5, tx: -12.34567, ty: 0 })).toBe("translate(-12.346,0) scale(1.5)");
+  });
+
+  it("fits a box into the frame with a margin, centred", () => {
+    expect(boundingBox([])).toBeNull();
+    const box = boundingBox([[400, 300], [500, 340], [450, 320]])!;
+    expect(box).toEqual({ minX: 400, minY: 300, maxX: 500, maxY: 340 });
+    // 100 × 40 into 900 × 640 less 40 each side: the width binds at 820 / 100 = 8.2, capped at the zoom limit.
+    const v = fitBox(box, W, H, 40);
+    expect(v.scale).toBe(MAX_SCALE);
+    expect(450 * v.scale + v.tx).toBe(450);
+    expect(320 * v.scale + v.ty).toBe(320);
+
+    // 410 × 280: the height binds at 560 / 280 = 2; the box's centre lands on the frame's.
+    const wide = fitBox({ minX: 100, minY: 100, maxX: 510, maxY: 380 }, W, H, 40);
+    expect(wide).toEqual({ scale: 2, tx: 450 - 305 * 2, ty: 320 - 240 * 2 });
+  });
+
+  it("never fits beyond the whole network, and keeps a box near an edge inside it", () => {
+    expect(fitBox({ minX: 0, minY: 0, maxX: W, maxY: H }, W, H, 40)).toEqual(WHOLE_NETWORK);
+    // A single point in the corner: closest zoom, pushed back so the view does not leave the network.
+    expect(fitBox({ minX: 0, minY: 0, maxX: 0, maxY: 0 }, W, H, 40)).toEqual({ scale: MAX_SCALE, tx: 0, ty: 0 });
+  });
+
+  it("reads back a stored view, clamped, and rejects anything else", () => {
+    expect(parseViewport(JSON.stringify({ scale: 2, tx: -100, ty: -50 }), W, H)).toEqual({ scale: 2, tx: -100, ty: -50 });
+    expect(parseViewport(JSON.stringify({ scale: 99, tx: 50, ty: 0 }), W, H)).toEqual({ scale: MAX_SCALE, tx: 0, ty: 0 });
+    for (const raw of [null, "", "{", "null", "3", '{"scale":"2","tx":0,"ty":0}', '{"scale":2,"tx":0}']) {
+      expect(parseViewport(raw, W, H)).toBeNull();
+    }
+    expect(viewportStorageKey("Baku")).toBe("metromind.mapView.Baku");
   });
 });
