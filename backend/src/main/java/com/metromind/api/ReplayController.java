@@ -42,9 +42,15 @@ public class ReplayController {
     @Operation(summary = "Snapshot as it was at a past simulated time")
     @ApiResponse(responseCode = "200", description = "The newest kept snapshot at or before that time",
             content = @Content(schema = @Schema(implementation = SimulationSnapshot.class)))
+    @ApiResponse(responseCode = "400", description = "at is not a finite number")
     @ApiResponse(responseCode = "404", description = "Nothing kept at or before that time")
     @GetMapping
     public ResponseEntity<?> at(@RequestParam double at) {
+        if (!Double.isFinite(at)) {
+            // NaN compares false with every snapshot time and Infinity matches the newest, so both would
+            // otherwise answer 200 with a snapshot that was never "at" the requested time.
+            throw new IllegalArgumentException("at must be a finite simulated time in seconds");
+        }
         return history.at(at).<ResponseEntity<?>>map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error",
                         "No snapshot at or before %.0f; see /api/replay/range for what is kept".formatted(at))));
