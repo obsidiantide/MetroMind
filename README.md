@@ -259,6 +259,12 @@ minute rebuilt from the retained topics. The containers are started once and sha
 | GET | `/api/replay?at=29000` | Snapshot as it was at a past simulated time |
 | POST | `/api/simulation/pause` / `resume` | Pause or resume the clock |
 
+Errors share one shape: a status code and `{ "error": "..." }` that names the problem in API terms, e.g.
+`limit: must be greater than or equal to 1`, `Parameter 'kinds' must be one of DELAY, BREAKDOWN, ...` or
+`Unknown train RED-9`. Bad parameters, body fields and malformed JSON answer `400`; anything unexpected answers
+`500` with `Internal server error` and is logged on the server, so no stack traces, class names or parser messages
+reach clients. `PUT /api/strategy` requires `strategy`, and `GET /api/replay` rejects a non-finite `at`.
+
 The full OpenAPI 3.1 description is served at `http://localhost:8080/api-docs` (append `.yaml` for YAML) and can be
 browsed in Swagger UI at `http://localhost:8080/swagger-ui.html`, grouped by area: simulation, network, incidents,
 analysis, KPIs and replay.
