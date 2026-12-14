@@ -76,12 +76,16 @@ public class SimulationController {
         return HeadwayStrategy.all().stream().map(HeadwayStrategy::name).toList();
     }
 
+    /** @param strategy one of {@code GET /strategies}; required, so an empty body cannot reset the strategy */
+    public record StrategyRequest(@NotBlank String strategy) {
+    }
+
     @Tag(name = "Simulation")
     @Operation(summary = "Switch the live headway strategy")
     @ApiResponse(responseCode = "204", description = "Strategy switched")
     @PutMapping("/strategy")
-    public ResponseEntity<Void> setStrategy(@RequestBody Map<String, String> body) {
-        simulation.setStrategy(body.getOrDefault("strategy", "NO_CONTROL"));
+    public ResponseEntity<Void> setStrategy(@Valid @RequestBody StrategyRequest req) {
+        simulation.setStrategy(req.strategy());
         return ResponseEntity.noContent().build();
     }
 
@@ -483,10 +487,5 @@ public class SimulationController {
     @ExceptionHandler(BenchmarkJobs.QueueFullException.class)
     public ResponseEntity<Map<String, String>> tooManyJobs(BenchmarkJobs.QueueFullException e) {
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of("error", e.getMessage()));
-    }
-
-    @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<Map<String, String>> badRequest(IllegalArgumentException e) {
-        return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
     }
 }
