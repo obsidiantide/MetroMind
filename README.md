@@ -220,6 +220,10 @@ what-if history in JSONB, the KPI upsert, PostGIS station search against the hav
 snapshot cache and replay window, telemetry flowing through Kafka into stored per-minute KPIs, and a corrupted
 minute rebuilt from the retained topics. The containers are started once and shared by every integration test.
 
+JMH microbenchmarks of the engine's live tick (a simulation step and the snapshot with its station forecasts) live
+in `backend/src/test/java/com/metromind/bench`; they are run by hand, not by `mvn verify`. See
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) for how to run them and for measured before/after numbers.
+
 ## API
 
 | Method | Path | Purpose |
@@ -952,7 +956,7 @@ than `metromind.sim.tick-millis` means the simulation is falling behind its conf
 ```
 backend/   Spring Boot service (sim engine, analysis, adapters)
 frontend/  Next.js dashboard
-docs/      Roadmap and dashboard screenshot
+docs/      Roadmap, performance notes and dashboard screenshot
 docker-compose.yml  local stack: PostGIS, Redis, Kafka, backend, frontend
 ```
 
