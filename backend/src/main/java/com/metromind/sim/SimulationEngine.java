@@ -82,6 +82,11 @@ public final class SimulationEngine {
     static final double SKIP_STOP_FOLLOWER_FRACTION = 0.8;
 
     private final MetroNetwork network;
+    /**
+     * The network's stations by id. {@link MetroNetwork#station(String)} scans the station list, which the forecast
+     * and the demand step would otherwise do once per queue and tick.
+     */
+    private final Map<String, Station> stationIndex = new java.util.HashMap<>();
     private final Map<String, Line> lines = new LinkedHashMap<>();
     /** Service patterns by id, in network order; a train's loop stops index the pattern it follows. */
     private final Map<String, ServicePattern> patterns = new LinkedHashMap<>();
@@ -169,6 +174,7 @@ public final class SimulationEngine {
         this.network = network;
         this.simTime = startTime;
         this.strategy = strategy;
+        network.stations().forEach(st -> stationIndex.put(st.id(), st));
         for (Line line : network.lines()) {
             lines.put(line.id(), line);
             patternsByLine.put(line.id(), line.patterns());
@@ -244,6 +250,7 @@ public final class SimulationEngine {
 
     private SimulationEngine(SimulationEngine other) {
         this.network = other.network;
+        this.stationIndex.putAll(other.stationIndex);
         this.lines.putAll(other.lines);
         this.patterns.putAll(other.patterns);
         this.patternsByLine.putAll(other.patternsByLine);
@@ -380,6 +387,15 @@ public final class SimulationEngine {
         return p.stationAtStop(k) + "|" + p.directionAtStop(k);
     }
 
+    /** The station {@code id}, as {@link MetroNetwork#station(String)} gives it (same error for an unknown id). */
+    private Station station(String id) {
+        Station s = stationIndex.get(id);
+        if (s == null) {
+            throw new IllegalArgumentException("Unknown station " + id);
+        }
+        return s;
+    }
+
     private ServicePattern pattern(TrainState t) {
         return patterns.get(t.patternId);
     }
@@ -420,7 +436,7 @@ public final class SimulationEngine {
         double decay = Math.exp(-dt / TRANSFER_RATE_WINDOW_SECONDS);
         Map<String, Double> diverted = new LinkedHashMap<>();
         for (String closed : closedStations.keySet()) {
-            divertToNeighbours(closed, network.station(closed).baseArrivalsPerMinute() * mult * dt / 60.0, diverted);
+            divertToNeighbours(closed, station(closed).baseArrivalsPerMinute() * mult * dt / 60.0, diverted);
         }
         for (Station s : network.stations()) {
             StationState st = stations.get(s.id());
@@ -505,8 +521,8 @@ public final class SimulationEngine {
         double progress = t.segmentDuration > 0 ? Math.min(1, t.segmentElapsed / t.segmentDuration) : 0;
         boolean forward = progress > 0.5;
         String stationId = forward ? ahead : behind;
-        Station a = network.station(behind);
-        Station b = network.station(ahead);
+        Station a = station(behind);
+        Station b = station(ahead);
         double meters = InMemoryStationLocator.haversineMeters(a.lat(), a.lon(), b.lat(), b.lon())
                 * (forward ? 1 - progress : progress);
         Evacuation e = new Evacuation(t.id, t.lineId, stationId, t.onboard, detrainment.walkSeconds(meters));
@@ -515,7 +531,7 @@ public final class SimulationEngine {
         t.passengers = 0;
         passengersDetrained += e.total;
         emit(SimEvent.Type.PASSENGERS_DETRAINED, t.id, "%.0f passengers detrained from train %s after %.0f s stuck, walking to %s"
-                .formatted(e.total, t.id, t.stoppedBetweenStations, network.station(stationId).name()));
+                .formatted(e.total, t.id, t.stoppedBetweenStations, station(stationId).name()));
     }
 
     /**
@@ -568,7 +584,7 @@ public final class SimulationEngine {
                 double lateness = t.delaySeconds;
                 if (tryTurnBack(t, p)) {
                     emit(SimEvent.Type.TRAIN_SHORT_TURNED, t.id, "Train %s, %.0f s late, short-turned at %s"
-                            .formatted(t.id, lateness, network.station(stationId).name()));
+                            .formatted(t.id, lateness, station(stationId).name()));
                     shortTurnLog.addLast(new ShortTurn(t.id, t.lineId, stationId, simTime, lateness));
                     while (shortTurnLog.size() > MAX_SHORT_TURN_LOG) {
                         shortTurnLog.removeFirst();
@@ -750,7 +766,7 @@ public final class SimulationEngine {
                 skippedStopLog.removeFirst();
             }
             emit(SimEvent.Type.TRAIN_SKIPPED_STOP, t.id, "Train %s, %.0f s late, ran through %s"
-                    .formatted(t.id, t.delaySeconds, network.station(stationId).name()));
+                    .formatted(t.id, t.delaySeconds, station(stationId).name()));
             return;
         }
         t.skippedLastStop = false;
@@ -784,7 +800,7 @@ public final class SimulationEngine {
         if (overrun > 0) {
             reliefOverruns++;
             emit(SimEvent.Type.RELIEF_OVERRUN, t.id, "Relief driver late for train %s at %s, crew change %.0f s over"
-                    .formatted(t.id, network.station(stationId).name(), overrun));
+                    .formatted(t.id, station(stationId).name(), overrun));
         }
         return drawn + crewChange + overrun;
     }
@@ -1289,7 +1305,7 @@ public final class SimulationEngine {
     }
 
     private String stationName(String stationId) {
-        return network.station(stationId).name();
+        return station(stationId).name();
     }
 
     /** Whether the segment a train of the line's main pattern takes when leaving loop stop {@code stop} is closed. */
@@ -1334,7 +1350,7 @@ public final class SimulationEngine {
                 it.remove();
                 stationClosedSince.remove(e.getKey());
                 emit(SimEvent.Type.INCIDENT_CLEARED, e.getKey(),
-                        "Station " + network.station(e.getKey()).name() + " reopened");
+                        "Station " + station(e.getKey()).name() + " reopened");
             }
         }
         for (var it = powerOff.entrySet().iterator(); it.hasNext(); ) {
@@ -1470,7 +1486,7 @@ public final class SimulationEngine {
      * while it is closed, go to the neighbouring stations instead. Closing a closed station extends the closure.
      */
     public void closeStation(String stationId, double seconds) {
-        Station station = network.station(stationId);
+        Station station = station(stationId);
         if (seconds <= 0) {
             throw new IllegalArgumentException("Closure duration must be positive");
         }
@@ -1531,7 +1547,7 @@ public final class SimulationEngine {
             if (running < planned && depot.get(line.id()) > 0 && canLeaveDepot(line)) {
                 ServicePattern pattern = patternShortOfShare(line, planned);
                 leaveDepot(line, pattern, "entered service on line %s towards %s as planned (%d trains)".formatted(
-                        line.id(), network.station(pattern.towardsStationId(0, 1)).name(), planned));
+                        line.id(), station(pattern.towardsStationId(0, 1)).name(), planned));
             }
         }
     }
@@ -1572,7 +1588,7 @@ public final class SimulationEngine {
                     && trainsComingOut(line.id()) == 0) {
                 ServicePattern pattern = mostOverloadedPattern(line);
                 leaveDepot(line, pattern, "left the depot to relieve line %s towards %s".formatted(line.id(),
-                        network.station(pattern.towardsStationId(0, 1)).name()));
+                        station(pattern.towardsStationId(0, 1)).name()));
             } else if (forecast < OVERLOAD_MEDIUM && runningTrains(line.id()) > planned) {
                 withdrawAtDepot(line, planned);
             }
@@ -1641,6 +1657,7 @@ public final class SimulationEngine {
      */
     double lineForecast(Line line) {
         double mult = DemandProfile.multiplier(simTime + DISPATCH_FORECAST_SECONDS / 2);
+        Map<StationState.QueueKey, Double> lineRates = new java.util.HashMap<>();
         double worst = 0;
         for (String sid : line.allStationIds()) {
             if (closedStations.containsKey(sid)) {
@@ -1650,7 +1667,7 @@ public final class SimulationEngine {
             double atStation = 0;
             for (StationState.QueueKey key : st.waiting.keySet()) {
                 if (key.lineId().equals(line.id())) {
-                    atStation += predictQueue(st, key, DISPATCH_FORECAST_SECONDS, mult);
+                    atStation += predictQueue(st, key, DISPATCH_FORECAST_SECONDS, mult, lineRates);
                 }
             }
             worst = Math.max(worst, atStation);
@@ -1666,6 +1683,7 @@ public final class SimulationEngine {
     double patternForecast(Line line, ServicePattern p) {
         double mult = DemandProfile.multiplier(simTime + DISPATCH_FORECAST_SECONDS / 2);
         int bit = 1 << patternsByLine.get(line.id()).indexOf(p);
+        Map<StationState.QueueKey, Double> lineRates = new java.util.HashMap<>();
         double worst = 0;
         for (String sid : line.allStationIds()) {
             if (closedStations.containsKey(sid)) {
@@ -1676,7 +1694,7 @@ public final class SimulationEngine {
             for (StationState.QueueKey key : st.waiting.keySet()) {
                 if (key.lineId().equals(line.id())) {
                     for (Map.Entry<Integer, Double> g
-                            : predictQueueGroups(st, key, DISPATCH_FORECAST_SECONDS, mult).entrySet()) {
+                            : predictQueueGroups(st, key, DISPATCH_FORECAST_SECONDS, mult, lineRates).entrySet()) {
                         if ((g.getKey() & bit) != 0) {
                             atStation += g.getValue();
                         }
@@ -1871,11 +1889,33 @@ public final class SimulationEngine {
      * station are added on top: they are waiting too, and will only reach the platform as it clears.
      */
     public double predictWaiting(String stationId, double horizon) {
-        StationState st = stations.get(stationId);
+        return predictWaiting(stations.get(stationId), horizon, new java.util.HashMap<>());
+    }
+
+    /**
+     * Forecasts for every station at once, by id in network order: the same values as {@link #predictWaiting} for
+     * each, but the line-wide boarding rates every queue's forecast divides by are summed once per line and
+     * direction rather than once per queue, so the pass grows linearly with the network instead of quadratically.
+     */
+    Map<String, Double> predictWaitingAll(double horizon) {
+        Map<StationState.QueueKey, Double> lineRates = new java.util.HashMap<>();
+        Map<String, Double> predicted = new LinkedHashMap<>();
+        for (StationState st : stations.values()) {
+            predicted.put(st.id, predictWaiting(st, horizon, lineRates));
+        }
+        return predicted;
+    }
+
+    /**
+     * {@link #predictWaiting(String, double)} for one station. {@code lineRates} memoises
+     * {@link #lineBoardingRate}; it holds for one demand multiplier (one horizon) and one engine state, so callers
+     * share it only within a single forecast pass.
+     */
+    private double predictWaiting(StationState st, double horizon, Map<StationState.QueueKey, Double> lineRates) {
         double mult = DemandProfile.multiplier(simTime + horizon / 2);
         double predicted = 0;
         for (StationState.QueueKey key : st.waiting.keySet()) {
-            predicted += predictQueue(st, key, horizon, mult);
+            predicted += predictQueue(st, key, horizon, mult, lineRates);
         }
         return predicted + st.heldAtEntrance;
     }
@@ -1887,9 +1927,10 @@ public final class SimulationEngine {
      * free space only relieves the groups its pattern boards, in proportion to their demand. On an unbranched line
      * every train boards everyone, so there is one group.
      */
-    private double predictQueue(StationState st, StationState.QueueKey key, double horizon, double mult) {
+    private double predictQueue(StationState st, StationState.QueueKey key, double horizon, double mult,
+                                Map<StationState.QueueKey, Double> lineRates) {
         double expected = 0;
-        for (double left : predictQueueGroups(st, key, horizon, mult).values()) {
+        for (double left : predictQueueGroups(st, key, horizon, mult, lineRates).values()) {
             expected += left;
         }
         return expected;
@@ -1900,12 +1941,12 @@ public final class SimulationEngine {
      * patterns) of the patterns whose trains would board them; see {@link #predictQueue}.
      */
     private Map<Integer, Double> predictQueueGroups(StationState st, StationState.QueueKey key, double horizon,
-                                                    double mult) {
-        Line line = lines.get(key.lineId());
+                                                    double mult, Map<StationState.QueueKey, Double> lineRates) {
         double rate = boardingRate(st, key, mult);
-        double lineRate = 0;
-        for (String sid : line.allStationIds()) {
-            lineRate += boardingRate(stations.get(sid), key, mult);
+        Double memo = lineRates.get(key);
+        double lineRate = memo != null ? memo : lineBoardingRate(key, mult);
+        if (memo == null) {
+            lineRates.put(key, lineRate);
         }
         // A train's spare room is shared by every station it serves in this direction, roughly in proportion
         // to demand, so this queue can only count on its share of it.
@@ -1957,7 +1998,7 @@ public final class SimulationEngine {
         double[] arrivals = st.arrivalShare.getOrDefault(key, new double[queued.length]);
         double queuedTotal = StationState.sum(queued);
         double arrivalTotal = StationState.sum(arrivals);
-        double perSecond = network.station(st.id).baseArrivalsPerMinute() * mult / 60.0;
+        double perSecond = station(st.id).baseArrivalsPerMinute() * mult / 60.0;
         double transfers = st.recentTransfers.getOrDefault(key, 0.0) / TRANSFER_RATE_WINDOW_SECONDS;
         List<ServicePattern> own = patternsByLine.get(key.lineId());
         List<boolean[]> boards = new ArrayList<>();
@@ -1989,12 +2030,24 @@ public final class SimulationEngine {
         return demand;
     }
 
+    /**
+     * Expected passengers per second joining queues {@code key} over all of the line's stations, summed in the
+     * line's station order so the result does not depend on which queue asked first.
+     */
+    private double lineBoardingRate(StationState.QueueKey key, double mult) {
+        double lineRate = 0;
+        for (String sid : lines.get(key.lineId()).allStationIds()) {
+            lineRate += boardingRate(stations.get(sid), key, mult);
+        }
+        return lineRate;
+    }
+
     /** Expected passengers per second joining queue {@code key} at a station (0 if it has no such queue). */
     private double boardingRate(StationState st, StationState.QueueKey key, double demandMultiplier) {
         if (!st.waiting.containsKey(key)) {
             return 0;
         }
-        double newTrips = network.station(st.id).baseArrivalsPerMinute() * demandMultiplier / 60.0
+        double newTrips = station(st.id).baseArrivalsPerMinute() * demandMultiplier / 60.0
                 * st.arrivalShare(key);
         double transfers = st.recentTransfers.getOrDefault(key, 0.0) / TRANSFER_RATE_WINDOW_SECONDS;
         return newTrips + transfers;
@@ -2065,7 +2118,7 @@ public final class SimulationEngine {
      * call, at the first time it leaves the station. A closed station's board is empty: trains run through.
      */
     public List<Departure> departures(String stationId, double horizon) {
-        network.station(stationId); // validate
+        station(stationId); // validate
         List<Departure> board = new ArrayList<>();
         if (closedStations.containsKey(stationId)) {
             return board; // trains run through without stopping
@@ -2130,15 +2183,18 @@ public final class SimulationEngine {
         throw new IllegalStateException("No train of line " + key.lineId() + " leaves " + stationId);
     }
 
-    private void updateOverloadAlerts() {
+    /** Updates overload alerts from a fresh forecast and returns that forecast, by station id. */
+    private Map<String, Double> updateOverloadAlerts() {
+        Map<String, Double> predicted = predictWaitingAll(900);
         for (String sid : stations.keySet()) {
-            String risk = riskLevel(predictWaiting(sid, 900));
+            String risk = riskLevel(predicted.get(sid));
             String prev = overloadState.put(sid, risk);
             if ("HIGH".equals(risk) && !"HIGH".equals(prev)) {
                 emit(SimEvent.Type.OVERLOAD_PREDICTED, sid,
-                        "Station " + network.station(sid).name() + " is predicted to be overloaded within 15 min");
+                        "Station " + station(sid).name() + " is predicted to be overloaded within 15 min");
             }
         }
+        return predicted;
     }
 
     static String riskLevel(double predicted) {
@@ -2151,12 +2207,12 @@ public final class SimulationEngine {
     // ------------------------------------------------------------------ views
 
     public SimulationSnapshot snapshot() {
-        updateOverloadAlerts();
+        Map<String, Double> forecast = updateOverloadAlerts();
         List<SimulationSnapshot.TrainView> trainViews = new ArrayList<>();
         for (TrainState t : trains) {
             ServicePattern p = pattern(t);
-            Station from = network.station(p.stationAtStop(t.stop));
-            Station to = network.station(p.stationAtStop((t.stop + 1) % p.loopLength()));
+            Station from = station(p.stationAtStop(t.stop));
+            Station to = station(p.stationAtStop((t.stop + 1) % p.loopLength()));
             double progress = t.phase == TrainPhase.RUNNING ? Math.min(1, t.segmentElapsed / t.segmentDuration) : 0;
             LineTrack track = tracks.get(t.lineId).stream().filter(tr -> tr.covers(from.id(), to.id()))
                     .findFirst().orElse(null);
@@ -2171,7 +2227,7 @@ public final class SimulationEngine {
         }
         List<SimulationSnapshot.StationView> stationViews = new ArrayList<>();
         for (StationState st : stations.values()) {
-            double predicted = predictWaiting(st.id, 900);
+            double predicted = forecast.get(st.id);
             List<SimulationSnapshot.QueueView> queues = new ArrayList<>();
             st.waiting.forEach((key, waiting) -> {
                 String towards = towards(key, st.id);
@@ -2217,7 +2273,7 @@ public final class SimulationEngine {
         }
         closedStations.forEach((id, remaining) -> views.add(incidentView(
                 SimulationSnapshot.IncidentKind.STATION_CLOSURE, id,
-                "Station " + network.station(id).name() + " closed",
+                "Station " + station(id).name() + " closed",
                 stationClosedSince.getOrDefault(id, simTime), remaining)));
         powerOff.forEach((lineId, remaining) -> views.add(incidentView(
                 SimulationSnapshot.IncidentKind.POWER_FAILURE, lineId,
