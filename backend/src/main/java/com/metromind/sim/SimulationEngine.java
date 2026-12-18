@@ -1,6 +1,5 @@
 package com.metromind.sim;
 
-import com.metromind.network.Branch;
 import com.metromind.network.InMemoryStationLocator;
 import com.metromind.network.Line;
 import com.metromind.network.LineTrack;
@@ -82,28 +81,11 @@ public final class SimulationEngine {
      */
     static final double SKIP_STOP_FOLLOWER_FRACTION = 0.8;
 
-    private final MetroNetwork network;
     /**
-     * The network's stations by id. {@link MetroNetwork#station(String)} scans the station list, which the forecast
-     * and the demand step would otherwise do once per queue and tick.
+     * What the network is: lines, patterns, nominal timings, routes and demand shares. Built once and shared by
+     * every copy of the engine, since nothing in it changes while the simulation runs.
      */
-    private final Map<String, Station> stationIndex = new java.util.HashMap<>();
-    private final Map<String, Line> lines = new LinkedHashMap<>();
-    /** Service patterns by id, in network order; a train's loop stops index the pattern it follows. */
-    private final Map<String, ServicePattern> patterns = new LinkedHashMap<>();
-    private final Map<String, List<ServicePattern>> patternsByLine = new LinkedHashMap<>();
-    /** Per service pattern: nominal seconds from loop stop 0 to each stop, run plus dwell (last = whole loop). */
-    private final Map<String, double[]> cumulativeStopSeconds = new LinkedHashMap<>();
-    /**
-     * Track alignments of each line, main route first, then its branches, where the network file gives them; trains
-     * elsewhere run on the chord between stations.
-     */
-    private final Map<String, List<LineTrack>> tracks = new LinkedHashMap<>();
-    private final Map<String, List<String>> linesByStation = new LinkedHashMap<>();
-    /** Stations next to each station on any line, in network order; where a closed station's passengers go. */
-    private final Map<String, List<String>> neighbours = new LinkedHashMap<>();
-    private final RoutePlanner routes;
-    private final OdMatrix od;
+    private final NetworkTopology topo;
 
     private final List<TrainState> trains = new ArrayList<>();
     private final Map<String, StationState> stations = new LinkedHashMap<>();
@@ -149,87 +131,29 @@ public final class SimulationEngine {
     private final Deque<ShortTurn> shortTurnLog = new ArrayDeque<>();
     /** Most recent skipped stops, oldest first, at most {@link #MAX_SKIPPED_STOP_LOG}. */
     private final Deque<SkippedStop> skippedStopLog = new ArrayDeque<>();
-    /** Last station of each branched line's shared trunk: the first junction along its main route. */
-    private final Map<String, String> trunkEnds = new LinkedHashMap<>();
     /** Recent departure times from each trunk end, keyed by line and direction (see {@link #trunkKey}). */
     private final Map<String, Deque<Double>> trunkDepartures = new LinkedHashMap<>();
-    /** Flat junctions of every line, where trains leaving for a branch cross the opposite main track. */
-    private final List<FlatCrossing> flatCrossings = new ArrayList<>();
     /** Simulated time until which a train leaving for a branch occupies each flat crossing (by its key). */
     private final Map<String, Double> crossingBusyUntil = new LinkedHashMap<>();
 
-    /**
-     * A flat junction: a train running from {@code junctionId} to the branch's first station
-     * {@code branchFirstId} crosses the track that main-route trains run on from {@code mainNextId} back into the
-     * junction, and occupies the crossing for its first {@code seconds}; a main-route train occupies it for its
-     * last {@code seconds} before the junction platform.
-     */
-    private record FlatCrossing(String lineId, String junctionId, String branchFirstId, String mainNextId,
-                                double seconds) {
-        String key() {
-            return lineId + "@" + junctionId;
-        }
-    }
-
     public SimulationEngine(MetroNetwork network, double startTime, HeadwayStrategy strategy) {
-        this.network = network;
+        this.topo = new NetworkTopology(network, NOMINAL_DWELL);
         this.simTime = startTime;
         this.strategy = strategy;
-        network.stations().forEach(st -> stationIndex.put(st.id(), st));
         for (Line line : network.lines()) {
-            lines.put(line.id(), line);
-            patternsByLine.put(line.id(), line.patterns());
-            line.stationIds().stream()
-                    .filter(id -> line.branches().stream().anyMatch(b -> b.junctionStationId().equals(id)))
-                    .findFirst().ifPresent(junction -> trunkEnds.put(line.id(), junction));
-            for (Branch b : line.branches()) {
-                if (b.flatJunction()) {
-                    String mainNext = line.stationIds().get(line.stationIds().indexOf(b.junctionStationId()) + 1);
-                    flatCrossings.add(new FlatCrossing(line.id(), b.junctionStationId(), b.stationIds().get(0),
-                            mainNext, b.crossingSeconds()));
-                }
-            }
-            for (ServicePattern p : line.patterns()) {
-                patterns.put(p.id(), p);
-                double[] cum = new double[p.loopLength() + 1];
-                for (int k = 0; k < p.loopLength(); k++) {
-                    cum[k + 1] = cum[k] + nominalDwell(p, k) + p.runSecondsFromStop(k);
-                }
-                cumulativeStopSeconds.put(p.id(), cum);
-            }
-            List<LineTrack> own = new ArrayList<>();
-            java.util.Optional.ofNullable(LineTrack.of(line, network)).ifPresent(own::add);
-            line.branches().forEach(b -> java.util.Optional.ofNullable(LineTrack.of(b, network)).ifPresent(own::add));
-            tracks.put(line.id(), List.copyOf(own));
             // The depot holds the spares plus whatever the busiest period of the fleet plan needs on top of the
             // trains placed at the start.
             depot.put(line.id(), line.spareTrains() + line.peakPlannedTrains() - line.trainCount());
             dispatchedCount.put(line.id(), 0);
-            for (String sid : line.allStationIds()) {
-                linesByStation.computeIfAbsent(sid, k -> new ArrayList<>()).add(line.id());
-            }
         }
-        for (Station s : network.stations()) {
-            List<String> adjacent = new ArrayList<>();
-            for (Station other : network.stations()) {
-                boolean next = patterns.values().stream().anyMatch(p ->
-                        p.sectionBetween(p.stationIds().indexOf(s.id()), p.stationIds().indexOf(other.id())) >= 0);
-                if (next) {
-                    adjacent.add(other.id());
-                }
-            }
-            neighbours.put(s.id(), List.copyOf(adjacent));
-        }
-        this.routes = new RoutePlanner(network, NOMINAL_DWELL);
-        this.od = new OdMatrix(network, routes);
-        int n = network.stations().size();
+        int n = topo.network().stations().size();
         for (int o = 0; o < n; o++) {
-            Station s = network.stations().get(o);
+            Station s = topo.network().stations().get(o);
             StationState st = new StationState(s.id());
             // A platform queue for every direction a train can leave in (a terminal only has one per line).
-            for (String lid : linesByStation.getOrDefault(s.id(), List.of())) {
+            for (String lid : topo.linesAt(s.id())) {
                 for (int dir : new int[] {1, -1}) {
-                    for (ServicePattern p : patternsByLine.get(lid)) {
+                    for (ServicePattern p : topo.patternsOf(lid)) {
                         int pos = p.stationIds().indexOf(s.id());
                         if (pos >= 0 && p.nextPosition(pos, dir) >= 0) {
                             st.waiting.putIfAbsent(new StationState.QueueKey(lid, dir), new double[n]);
@@ -238,9 +162,9 @@ public final class SimulationEngine {
                 }
             }
             for (int d = 0; d < n; d++) {
-                double share = od.share(o, d);
+                double share = topo.od().share(o, d);
                 if (share > 0) {
-                    st.arrivalShare.computeIfAbsent(routes.entryQueue(o, d), k -> new double[n])[d] += share;
+                    st.arrivalShare.computeIfAbsent(topo.routes().entryQueue(o, d), k -> new double[n])[d] += share;
                 }
             }
             stations.put(s.id(), st);
@@ -250,17 +174,7 @@ public final class SimulationEngine {
     }
 
     private SimulationEngine(SimulationEngine other) {
-        this.network = other.network;
-        this.stationIndex.putAll(other.stationIndex);
-        this.lines.putAll(other.lines);
-        this.patterns.putAll(other.patterns);
-        this.patternsByLine.putAll(other.patternsByLine);
-        this.cumulativeStopSeconds.putAll(other.cumulativeStopSeconds);
-        this.tracks.putAll(other.tracks);
-        this.linesByStation.putAll(other.linesByStation);
-        this.neighbours.putAll(other.neighbours);
-        this.routes = other.routes;
-        this.od = other.od;
+        this.topo = other.topo;
         other.trains.forEach(t -> this.trains.add(t.copy()));
         other.stations.forEach((k, v) -> this.stations.put(k, v.copy()));
         this.events.addAll(other.events);
@@ -290,8 +204,6 @@ public final class SimulationEngine {
         this.reliefOverruns = other.reliefOverruns;
         this.shortTurnLog.addAll(other.shortTurnLog);
         this.skippedStopLog.addAll(other.skippedStopLog);
-        this.trunkEnds.putAll(other.trunkEnds);
-        this.flatCrossings.addAll(other.flatCrossings);
         this.crossingBusyUntil.putAll(other.crossingBusyUntil);
         other.trunkDepartures.forEach((k, v) -> this.trunkDepartures.put(k, new ArrayDeque<>(v)));
     }
@@ -308,8 +220,8 @@ public final class SimulationEngine {
      * the headway, which skews any comparison against the initial state.
      */
     private void placeTrains() {
-        for (Line line : network.lines()) {
-            List<ServicePattern> own = patternsByLine.get(line.id());
+        for (Line line : topo.network().lines()) {
+            List<ServicePattern> own = topo.patternsOf(line.id());
             java.util.Set<String> taken = new java.util.HashSet<>();
             Map<String, String> fedFrom = new java.util.HashMap<>();
             int number = 0;
@@ -329,7 +241,7 @@ public final class SimulationEngine {
      */
     private int placeTrains(Line line, ServicePattern p, double phase, java.util.Set<String> taken,
                             Map<String, String> fedFrom, int number) {
-        double[] cum = cumulativeStopSeconds.get(p.id());
+        double[] cum = topo.cumulativeStopSeconds(p.id());
         double loop = cum[p.loopLength()];
         for (int i = 0; i < p.trainCount(); i++) {
             double target = (i + phase) * loop / p.trainCount();
@@ -343,7 +255,7 @@ public final class SimulationEngine {
             // shared trunk), start at the next free platform, going on round the loop if need be.
             int tries = 0;
             while (taken.contains(blockKey(p, stop))
-                    || !approachFree(p, offset >= nominalDwell(p, stop) ? stop + 1 : stop, fedFrom)) {
+                    || !approachFree(p, offset >= topo.nominalDwell(p, stop) ? stop + 1 : stop, fedFrom)) {
                 if (++tries >= p.loopLength()) {
                     throw new IllegalStateException("Too many trains for line " + line.id());
                 }
@@ -351,11 +263,11 @@ public final class SimulationEngine {
                 offset = 0;
             }
             taken.add(blockKey(p, stop));
-            double stopDwell = nominalDwell(p, stop);
+            double stopDwell = topo.nominalDwell(p, stop);
             int platform = offset >= stopDwell ? stop + 1 : stop;
             fedFrom.put(blockKey(p, platform), approachFrom(p, platform));
             TrainState t = new TrainState(line.id() + "-" + (++number), line.id(), p.id(),
-                    line.trainCapacity(), network.stations().size());
+                    line.trainCapacity(), topo.network().stations().size());
             t.stop = stop;
             t.scheduledArrival = simTime - offset;
             if (offset < stopDwell) {
@@ -388,17 +300,8 @@ public final class SimulationEngine {
         return p.stationAtStop(k) + "|" + p.directionAtStop(k);
     }
 
-    /** The station {@code id}, as {@link MetroNetwork#station(String)} gives it (same error for an unknown id). */
-    private Station station(String id) {
-        Station s = stationIndex.get(id);
-        if (s == null) {
-            throw new IllegalArgumentException("Unknown station " + id);
-        }
-        return s;
-    }
-
     private ServicePattern pattern(TrainState t) {
-        return patterns.get(t.patternId);
+        return topo.pattern(t.patternId);
     }
 
     // ------------------------------------------------------------------ stepping
@@ -437,9 +340,9 @@ public final class SimulationEngine {
         double decay = Math.exp(-dt / TRANSFER_RATE_WINDOW_SECONDS);
         Map<String, Double> diverted = new LinkedHashMap<>();
         for (String closed : closedStations.keySet()) {
-            divertToNeighbours(closed, station(closed).baseArrivalsPerMinute() * mult * dt / 60.0, diverted);
+            divertToNeighbours(closed, topo.station(closed).baseArrivalsPerMinute() * mult * dt / 60.0, diverted);
         }
-        for (Station s : network.stations()) {
+        for (Station s : topo.network().stations()) {
             StationState st = stations.get(s.id());
             if (st.waiting.isEmpty() || closedStations.containsKey(s.id())) {
                 continue;
@@ -522,8 +425,8 @@ public final class SimulationEngine {
         double progress = t.segmentDuration > 0 ? Math.min(1, t.segmentElapsed / t.segmentDuration) : 0;
         boolean forward = progress > 0.5;
         String stationId = forward ? ahead : behind;
-        Station a = station(behind);
-        Station b = station(ahead);
+        Station a = topo.station(behind);
+        Station b = topo.station(ahead);
         double meters = InMemoryStationLocator.haversineMeters(a.lat(), a.lon(), b.lat(), b.lon())
                 * (forward ? 1 - progress : progress);
         Evacuation e = new Evacuation(t.id, t.lineId, stationId, t.onboard, detrainment.walkSeconds(meters));
@@ -532,7 +435,7 @@ public final class SimulationEngine {
         t.passengers = 0;
         passengersDetrained += e.total;
         emit(SimEvent.Type.PASSENGERS_DETRAINED, t.id, "%.0f passengers detrained from train %s after %.0f s stuck, walking to %s"
-                .formatted(e.total, t.id, t.stoppedBetweenStations, station(stationId).name()));
+                .formatted(e.total, t.id, t.stoppedBetweenStations, topo.station(stationId).name()));
     }
 
     /**
@@ -551,13 +454,13 @@ public final class SimulationEngine {
             }
             it.remove();
             StationState st = stations.get(e.stationId);
-            int here = routes.index(e.stationId);
+            int here = topo.routes().index(e.stationId);
             for (int d = 0; d < e.passengers.length; d++) {
                 double amount = e.passengers[d];
                 if (amount <= 0) {
                     continue;
                 }
-                StationState.QueueKey queue = routes.entryQueue(here, d);
+                StationState.QueueKey queue = topo.routes().entryQueue(here, d);
                 double[] waiting = queue == null ? null : st.waiting.get(queue);
                 if (waiting == null) {
                     st.delivered += amount;
@@ -579,13 +482,13 @@ public final class SimulationEngine {
         }
         if (!t.holdDecided) {
             t.holdDecided = true;
-            double target = loopTotal(p) / trainsOnPattern(p.id());
+            double target = topo.loopTotal(p) / trainsOnPattern(p.id());
             if (shouldShortTurn(t, p, target)) {
                 String stationId = p.stationAtStop(t.stop);
                 double lateness = t.delaySeconds;
                 if (tryTurnBack(t, p)) {
                     emit(SimEvent.Type.TRAIN_SHORT_TURNED, t.id, "Train %s, %.0f s late, short-turned at %s"
-                            .formatted(t.id, lateness, station(stationId).name()));
+                            .formatted(t.id, lateness, topo.station(stationId).name()));
                     shortTurnLog.addLast(new ShortTurn(t.id, t.lineId, stationId, simTime, lateness));
                     while (shortTurnLog.size() > MAX_SHORT_TURN_LOG) {
                         shortTurnLog.removeFirst();
@@ -633,7 +536,7 @@ public final class SimulationEngine {
      */
     private double shortTurnFollowerHeadway(TrainState t, ServicePattern p) {
         String stationId = p.stationAtStop(t.stop);
-        boolean onTrunk = patternsByLine.get(t.lineId).stream().allMatch(q -> q.stationIds().contains(stationId));
+        boolean onTrunk = topo.patternsOf(t.lineId).stream().allMatch(q -> q.stationIds().contains(stationId));
         return p.directionAtStop(t.stop) < 0 && onTrunk ? platformBackwardHeadway(t) : backwardHeadway(t);
     }
 
@@ -654,7 +557,7 @@ public final class SimulationEngine {
                     && t.delaySeconds >= SHORT_TURN_LATENESS_SECONDS)
                 || t.skippedLastStop
                 || p.isTerminalStop(t.stop)
-                || linesByStation.get(st.id).size() > 1
+                || topo.linesAt(st.id).size() > 1
                 || trainsOnPattern(p.id()) < 2) {
             return false;
         }
@@ -670,7 +573,7 @@ public final class SimulationEngine {
 
     /** Passengers on {@code t} who would leave the train if it called at its current stop. */
     private double alightingAt(TrainState t) {
-        boolean[] stays = routes.staysAboard(routes.patternIndex(t.patternId), t.stop);
+        boolean[] stays = topo.routes().staysAboard(topo.routes().patternIndex(t.patternId), t.stop);
         double alighting = 0;
         for (int d = 0; d < t.onboard.length; d++) {
             if (!stays[d]) {
@@ -682,15 +585,7 @@ public final class SimulationEngine {
 
     /** Timetabled departure from the train's current stop: planned arrival plus the nominal dwell there. */
     double plannedDeparture(TrainState t) {
-        return t.scheduledArrival + nominalDwell(pattern(t), t.stop);
-    }
-
-    /**
-     * Dwell the timetable allows at stop {@code k} of {@code p}: {@link #NOMINAL_DWELL}, plus the line's crew-change
-     * time where drivers swap (see {@link Line#crewChangeStationIds()}).
-     */
-    private double nominalDwell(ServicePattern p, int k) {
-        return NOMINAL_DWELL + lines.get(p.lineId()).crewChangeSecondsAt(p.stationAtStop(k));
+        return t.scheduledArrival + topo.nominalDwell(pattern(t), t.stop);
     }
 
     private void tryDepart(TrainState t) {
@@ -713,7 +608,7 @@ public final class SimulationEngine {
             t.phase = TrainPhase.WAITING_SIGNAL;
             return;
         }
-        FlatCrossing crossing = crossing(t.lineId, p.stationAtStop(t.stop), to, true);
+        NetworkTopology.FlatCrossing crossing = topo.crossing(t.lineId, p.stationAtStop(t.stop), to, true);
         if (crossing != null) {
             if (crossingApproached(crossing)) {
                 t.phase = TrainPhase.WAITING_SIGNAL;
@@ -733,13 +628,13 @@ public final class SimulationEngine {
      * engine's seed, otherwise the engine-wide variability.
      */
     private RunTimeVariability runVariability(TrainState t) {
-        Double own = network.line(t.lineId).runTimeVariability();
+        Double own = topo.network().line(t.lineId).runTimeVariability();
         return own == null ? variability : variability.withSigma(own);
     }
 
     private void arrive(TrainState t) {
         ServicePattern p = pattern(t);
-        t.scheduledArrival += nominalDwell(p, t.stop) + p.runSecondsFromStop(t.stop);
+        t.scheduledArrival += topo.nominalDwell(p, t.stop) + p.runSecondsFromStop(t.stop);
         t.stop = (t.stop + 1) % p.loopLength();
         t.delaySeconds = Math.max(0, simTime - t.scheduledArrival);
         if (recordArrivals) {
@@ -767,7 +662,7 @@ public final class SimulationEngine {
                 skippedStopLog.removeFirst();
             }
             emit(SimEvent.Type.TRAIN_SKIPPED_STOP, t.id, "Train %s, %.0f s late, ran through %s"
-                    .formatted(t.id, t.delaySeconds, station(stationId).name()));
+                    .formatted(t.id, t.delaySeconds, topo.station(stationId).name()));
             return;
         }
         t.skippedLastStop = false;
@@ -793,7 +688,7 @@ public final class SimulationEngine {
         double drawn = Math.max(MIN_DWELL, byPassengers * dwellVariability(t).factor(t.id, call));
         ServicePattern p = pattern(t);
         String stationId = p.stationAtStop(t.stop);
-        int crewChange = lines.get(t.lineId).crewChangeSecondsAt(stationId);
+        int crewChange = topo.line(t.lineId).crewChangeSecondsAt(stationId);
         if (crewChange == 0) {
             return drawn;
         }
@@ -801,7 +696,7 @@ public final class SimulationEngine {
         if (overrun > 0) {
             reliefOverruns++;
             emit(SimEvent.Type.RELIEF_OVERRUN, t.id, "Relief driver late for train %s at %s, crew change %.0f s over"
-                    .formatted(t.id, station(stationId).name(), overrun));
+                    .formatted(t.id, topo.station(stationId).name(), overrun));
         }
         return drawn + crewChange + overrun;
     }
@@ -811,7 +706,7 @@ public final class SimulationEngine {
      * engine's seed, otherwise the engine-wide variability.
      */
     private DwellVariability dwellVariability(TrainState t) {
-        Double own = network.line(t.lineId).dwellVariability();
+        Double own = topo.network().line(t.lineId).dwellVariability();
         return own == null ? dwellVariability : dwellVariability.withSigma(own);
     }
 
@@ -820,7 +715,7 @@ public final class SimulationEngine {
      * them, with the engine's seed, otherwise the engine-wide setting.
      */
     private ReliefOverrun reliefOverrun(TrainState t) {
-        Line line = network.line(t.lineId);
+        Line line = topo.network().line(t.lineId);
         return line.hasOwnReliefOverrun()
                 ? reliefOverrun.overriddenBy(line.reliefOverrunShare(), line.reliefOverrunSeconds())
                 : reliefOverrun;
@@ -832,9 +727,9 @@ public final class SimulationEngine {
      * the train has run through get off at the first open station after it and finish their trip on foot.
      */
     private double alight(TrainState t, StationState st) {
-        int patternIdx = routes.patternIndex(t.patternId);
-        int here = routes.index(st.id);
-        boolean[] stays = routes.staysAboard(patternIdx, t.stop);
+        int patternIdx = topo.routes().patternIndex(t.patternId);
+        int here = topo.routes().index(st.id);
+        boolean[] stays = topo.routes().staysAboard(patternIdx, t.stop);
         double alight = 0;
         for (int d = 0; d < t.onboard.length; d++) {
             double amount = t.onboard[d];
@@ -844,8 +739,8 @@ public final class SimulationEngine {
             t.onboard[d] = 0;
             alight += amount;
             boolean arrived = d == here || (!closedStations.isEmpty()
-                    && closedStations.containsKey(network.stations().get(d).id()));
-            StationState.QueueKey next = arrived ? null : routes.transferQueue(patternIdx, t.stop, d);
+                    && closedStations.containsKey(topo.network().stations().get(d).id()));
+            StationState.QueueKey next = arrived ? null : topo.routes().transferQueue(patternIdx, t.stop, d);
             if (next == null) {
                 st.delivered += amount;
             } else {
@@ -853,7 +748,7 @@ public final class SimulationEngine {
                 // Going back along the same line to a station this train serves only happens after being carried
                 // past a skipped stop; staying on a branched line for a station it does not serve is a change of
                 // route at the junction.
-                if (next.lineId().equals(t.lineId) && routes.serves(patternIdx, d)) {
+                if (next.lineId().equals(t.lineId) && topo.routes().serves(patternIdx, d)) {
                     st.carriedPast += amount;
                 } else {
                     st.transfers += amount;
@@ -879,7 +774,7 @@ public final class SimulationEngine {
         if (queue == null) {
             return 0;
         }
-        boolean[] boards = routes.boards(routes.patternIndex(t.patternId), t.stop);
+        boolean[] boards = topo.routes().boards(topo.routes().patternIndex(t.patternId), t.stop);
         double waiting = 0;
         for (int d = 0; d < queue.length; d++) {
             if (boards[d]) {
@@ -931,10 +826,10 @@ public final class SimulationEngine {
      * the share of its run completed, so a run drawn longer than nominal never puts it past the next stop.
      */
     double loopPosition(TrainState t) {
-        double[] cum = cumulativeStopSeconds.get(t.patternId);
+        double[] cum = topo.cumulativeStopSeconds(t.patternId);
         double base = cum[t.stop];
         if (t.phase == TrainPhase.RUNNING) {
-            double stopDwell = nominalDwell(pattern(t), t.stop);
+            double stopDwell = topo.nominalDwell(pattern(t), t.stop);
             double nominal = cum[t.stop + 1] - cum[t.stop] - stopDwell;
             double along = t.segmentDuration == nominal ? t.segmentElapsed
                     : nominal * Math.min(1, t.segmentElapsed / t.segmentDuration);
@@ -943,14 +838,9 @@ public final class SimulationEngine {
         return base;
     }
 
-    /** Nominal time round a pattern's loop, dwells included. */
-    private double loopTotal(ServicePattern p) {
-        return cumulativeStopSeconds.get(p.id())[p.loopLength()];
-    }
-
     /** Nominal gap to the train ahead on the same service pattern (the whole loop if there is none). */
     double forwardHeadway(TrainState t) {
-        double total = loopTotal(pattern(t));
+        double total = topo.loopTotal(pattern(t));
         double pos = loopPosition(t);
         double best = total;
         for (TrainState o : trains) {
@@ -966,7 +856,7 @@ public final class SimulationEngine {
 
     /** Nominal gap to the train behind on the same service pattern (the whole loop if there is none). */
     double backwardHeadway(TrainState t) {
-        double total = loopTotal(pattern(t));
+        double total = topo.loopTotal(pattern(t));
         double pos = loopPosition(t);
         double best = total;
         for (TrainState o : trains) {
@@ -986,16 +876,6 @@ public final class SimulationEngine {
      * above; on the trunk of a branched line they measure how evenly the patterns run together.
      */
 
-    /** Loop stop of {@code p} at which trains call at {@code stationId} leaving in {@code direction}, or -1. */
-    private static int callingStop(ServicePattern p, String stationId, int direction) {
-        for (int k = 0; k < p.loopLength(); k++) {
-            if (p.directionAtStop(k) == direction && p.stationAtStop(k).equals(stationId)) {
-                return k;
-            }
-        }
-        return -1;
-    }
-
     /**
      * Nominal gap from the platform where {@code t} stands to the nearest other train of its line, ahead of it
      * ({@code ahead}: seconds since that train left the platform) or behind it (seconds until it gets there).
@@ -1005,19 +885,19 @@ public final class SimulationEngine {
         ServicePattern own = pattern(t);
         String stationId = own.stationAtStop(t.stop);
         int direction = own.directionAtStop(t.stop);
-        double best = loopTotal(own);
+        double best = topo.loopTotal(own);
         for (TrainState o : trains) {
             if (o == t || !o.lineId.equals(t.lineId)) {
                 continue;
             }
             ServicePattern op = pattern(o);
-            int k = callingStop(op, stationId, direction);
+            int k = NetworkTopology.callingStop(op, stationId, direction);
             if (k < 0) {
                 continue;
             }
-            double total = loopTotal(op);
-            double diff = ahead ? loopPosition(o) - cumulativeStopSeconds.get(op.id())[k]
-                    : cumulativeStopSeconds.get(op.id())[k] - loopPosition(o);
+            double total = topo.loopTotal(op);
+            double diff = ahead ? loopPosition(o) - topo.cumulativeStopSeconds(op.id())[k]
+                    : topo.cumulativeStopSeconds(op.id())[k] - loopPosition(o);
             double d = Math.floorMod(Math.round(diff * 1000), (long) (total * 1000)) / 1000.0;
             if (d > 0 && d < best) {
                 best = d;
@@ -1046,10 +926,10 @@ public final class SimulationEngine {
         String stationId = own.stationAtStop(t.stop);
         int direction = own.directionAtStop(t.stop);
         double trainsPerSecond = 0;
-        for (ServicePattern p : patternsByLine.get(t.lineId)) {
-            if (callingStop(p, stationId, direction) >= 0) {
+        for (ServicePattern p : topo.patternsOf(t.lineId)) {
+            if (NetworkTopology.callingStop(p, stationId, direction) >= 0) {
                 long running = trains.stream().filter(o -> o.patternId.equals(p.id())).count();
-                trainsPerSecond += running / loopTotal(p);
+                trainsPerSecond += running / topo.loopTotal(p);
             }
         }
         return 1 / trainsPerSecond; // t's own pattern calls here, so the sum is positive
@@ -1089,23 +969,8 @@ public final class SimulationEngine {
      * train goes first and the main-route train stops short of the crossing until it is clear.
      */
 
-    /**
-     * The flat crossing a run from {@code from} to {@code to} on line {@code lineId} uses, or null: as the train
-     * leaving for the branch ({@code diverging}) or as the main-route train running into the junction.
-     */
-    private FlatCrossing crossing(String lineId, String from, String to, boolean diverging) {
-        for (FlatCrossing c : flatCrossings) {
-            if (c.lineId().equals(lineId) && (diverging
-                    ? c.junctionId().equals(from) && c.branchFirstId().equals(to)
-                    : c.mainNextId().equals(from) && c.junctionId().equals(to))) {
-                return c;
-            }
-        }
-        return null;
-    }
-
     /** Whether a main-route train is already within the crossing time of the junction, i.e. on the crossing. */
-    private boolean crossingApproached(FlatCrossing c) {
+    private boolean crossingApproached(NetworkTopology.FlatCrossing c) {
         for (TrainState o : trains) {
             if (o.phase == TrainPhase.RUNNING && o.lineId.equals(c.lineId())) {
                 ServicePattern op = pattern(o);
@@ -1124,11 +989,11 @@ public final class SimulationEngine {
      * flat junction stops at the crossing while a train leaving for the branch is on it.
      */
     private double advanceToCrossing(TrainState t, double elapsed) {
-        if (flatCrossings.isEmpty()) {
+        if (!topo.hasFlatCrossings()) {
             return elapsed;
         }
         ServicePattern p = pattern(t);
-        FlatCrossing c = crossing(t.lineId, p.stationAtStop(t.stop), p.stationAtStop((t.stop + 1) % p.loopLength()),
+        NetworkTopology.FlatCrossing c = topo.crossing(t.lineId, p.stationAtStop(t.stop), p.stationAtStop((t.stop + 1) % p.loopLength()),
                 false);
         if (c == null || crossingBusyUntil.getOrDefault(c.key(), Double.NEGATIVE_INFINITY) <= simTime) {
             return elapsed;
@@ -1186,7 +1051,7 @@ public final class SimulationEngine {
             applyDoorFault(t);
         }
         emit(SimEvent.Type.INCIDENT, trainId, "Train %s has a door fault, held %.0f s at %s".formatted(trainId,
-                seconds, t.phase == TrainPhase.RUNNING ? "its next stop" : stationName(pattern(t).stationAtStop(t.stop))));
+                seconds, t.phase == TrainPhase.RUNNING ? "its next stop" : topo.stationName(pattern(t).stationAtStop(t.stop))));
     }
 
     /** Adds a pending door fault to the dwell of a train standing at a platform. */
@@ -1239,7 +1104,7 @@ public final class SimulationEngine {
             t.onboard[d] = 0;
         }
         t.passengers = 0;
-        double[] cum = cumulativeStopSeconds.get(p.id());
+        double[] cum = topo.cumulativeStopSeconds(p.id());
         // Take over the timetable slot of the mirror stop; the train is now early, never later than before. Turning
         // back from the inbound half the mirror stop belongs to the next trip round the loop, not the last one.
         double ahead = cum[mirror] - cum[t.stop];
@@ -1273,11 +1138,11 @@ public final class SimulationEngine {
      */
     public void closeSection(String lineId, String fromStationId, String toStationId, double seconds,
                              ClosureResponse response) {
-        if (!lines.containsKey(lineId)) {
+        if (!topo.hasLine(lineId)) {
             throw new IllegalArgumentException("Unknown line " + lineId);
         }
         String[] ends = null;
-        for (ServicePattern p : patternsByLine.get(lineId)) {
+        for (ServicePattern p : topo.patternsOf(lineId)) {
             int lower = p.sectionBetween(p.stationIds().indexOf(fromStationId), p.stationIds().indexOf(toStationId));
             if (lower >= 0) {
                 ends = new String[] {p.stationIds().get(lower), p.stationIds().get(p.sectionEnd(lower))};
@@ -1302,16 +1167,12 @@ public final class SimulationEngine {
             closures.add(new SectionClosure(lineId, from, to, response, seconds, simTime));
         }
         emit(SimEvent.Type.INCIDENT, lineId, "Track %s–%s on line %s closed for %.0f s".formatted(
-                stationName(from), stationName(to), lineId, seconds));
-    }
-
-    private String stationName(String stationId) {
-        return station(stationId).name();
+                topo.stationName(from), topo.stationName(to), lineId, seconds));
     }
 
     /** Whether the segment a train of the line's main pattern takes when leaving loop stop {@code stop} is closed. */
     boolean sectionClosed(Line line, int stop) {
-        return sectionClosed(patternsByLine.get(line.id()).get(0), stop);
+        return sectionClosed(topo.patternsOf(line.id()).get(0), stop);
     }
 
     /** Whether the segment a train of pattern {@code p} takes when leaving loop stop {@code stop} is closed. */
@@ -1341,7 +1202,7 @@ public final class SimulationEngine {
             if (c.remainingSeconds <= 1e-9) {
                 it.remove();
                 emit(SimEvent.Type.INCIDENT_CLEARED, c.lineId, "Track %s–%s on line %s reopened".formatted(
-                        stationName(c.fromStationId), stationName(c.toStationId), c.lineId));
+                        topo.stationName(c.fromStationId), topo.stationName(c.toStationId), c.lineId));
             }
         }
         for (var it = closedStations.entrySet().iterator(); it.hasNext(); ) {
@@ -1351,7 +1212,7 @@ public final class SimulationEngine {
                 it.remove();
                 stationClosedSince.remove(e.getKey());
                 emit(SimEvent.Type.INCIDENT_CLEARED, e.getKey(),
-                        "Station " + station(e.getKey()).name() + " reopened");
+                        "Station " + topo.station(e.getKey()).name() + " reopened");
             }
         }
         for (var it = powerOff.entrySet().iterator(); it.hasNext(); ) {
@@ -1369,7 +1230,7 @@ public final class SimulationEngine {
             if (c.remainingSeconds <= 1e-9) {
                 it.remove();
                 emit(SimEvent.Type.INCIDENT_CLEARED, c.lineId, "Traction power restored between %s and %s on line %s"
-                        .formatted(stationName(c.fromStationId), stationName(c.toStationId), c.lineId));
+                        .formatted(topo.stationName(c.fromStationId), topo.stationName(c.toStationId), c.lineId));
             }
         }
     }
@@ -1383,13 +1244,13 @@ public final class SimulationEngine {
      * live. A second failure of the same stretch extends the outage.
      */
     public void cutPower(String lineId, String fromStationId, String toStationId, double seconds) {
-        if (!lines.containsKey(lineId)) {
+        if (!topo.hasLine(lineId)) {
             throw new IllegalArgumentException("Unknown line " + lineId);
         }
         if (seconds <= 0) {
             throw new IllegalArgumentException("Power failure duration must be positive");
         }
-        List<String> stretch = stretch(lineId, fromStationId, toStationId);
+        List<String> stretch = topo.stretch(lineId, fromStationId, toStationId);
         SectionalPowerCut existing = sectionalPowerCuts.stream()
                 .filter(c -> c.sameStretch(lineId, stretch)).findFirst().orElse(null);
         if (existing != null) {
@@ -1398,37 +1259,7 @@ public final class SimulationEngine {
             sectionalPowerCuts.add(new SectionalPowerCut(lineId, stretch, seconds, simTime));
         }
         emit(SimEvent.Type.INCIDENT, lineId, "Traction power lost between %s and %s on line %s for %.0f s"
-                .formatted(stationName(fromStationId), stationName(toStationId), lineId, seconds));
-    }
-
-    /**
-     * Stations of line {@code lineId} from {@code from} to {@code to}, ends included, along the first service
-     * pattern that has both: between them on an ordinary line or branch, round the ring in its direction on a ring.
-     */
-    private List<String> stretch(String lineId, String from, String to) {
-        if (from.equals(to)) {
-            throw new IllegalArgumentException("A dead feeder section needs two different stations");
-        }
-        for (ServicePattern p : patternsByLine.get(lineId)) {
-            List<String> ids = p.stationIds();
-            int a = ids.indexOf(from);
-            int b = ids.indexOf(to);
-            if (a < 0 || b < 0) {
-                continue;
-            }
-            if (!p.ring()) {
-                return List.copyOf(ids.subList(Math.min(a, b), Math.max(a, b) + 1));
-            }
-            List<String> walk = new ArrayList<>();
-            for (int i = a; ; i = (i + 1) % ids.size()) {
-                walk.add(ids.get(i));
-                if (i == b) {
-                    return walk;
-                }
-            }
-        }
-        throw new IllegalArgumentException(
-                "Stations %s and %s are not both on line %s".formatted(from, to, lineId));
+                .formatted(topo.stationName(fromStationId), topo.stationName(toStationId), lineId, seconds));
     }
 
     /** Whether a train is on a dead feeder section: running over it, or standing at a platform inside it. */
@@ -1467,7 +1298,7 @@ public final class SimulationEngine {
      * already without power extends the outage.
      */
     public void cutPower(String lineId, double seconds) {
-        network.line(lineId); // rejects an unknown line
+        topo.network().line(lineId); // rejects an unknown line
         if (seconds <= 0) {
             throw new IllegalArgumentException("Power failure duration must be positive");
         }
@@ -1487,7 +1318,7 @@ public final class SimulationEngine {
      * while it is closed, go to the neighbouring stations instead. Closing a closed station extends the closure.
      */
     public void closeStation(String stationId, double seconds) {
-        Station station = station(stationId);
+        Station station = topo.station(stationId);
         if (seconds <= 0) {
             throw new IllegalArgumentException("Closure duration must be positive");
         }
@@ -1520,7 +1351,7 @@ public final class SimulationEngine {
      * closed too, they give up on the metro.
      */
     private void divertToNeighbours(String stationId, double passengers, Map<String, Double> into) {
-        List<String> open = neighbours.get(stationId).stream()
+        List<String> open = topo.neighbours(stationId).stream()
                 .filter(n -> !closedStations.containsKey(n)).toList();
         for (String n : open) {
             into.merge(n, passengers / open.size(), Double::sum);
@@ -1539,7 +1370,7 @@ public final class SimulationEngine {
      * review, under every strategy. Surplus trains go back through {@link #returnSurplusTrains()}.
      */
     private void followFleetPlans() {
-        for (Line line : lines.values()) {
+        for (Line line : topo.lines()) {
             if (line.fleetPlan().isEmpty()) {
                 continue;
             }
@@ -1548,7 +1379,7 @@ public final class SimulationEngine {
             if (running < planned && depot.get(line.id()) > 0 && canLeaveDepot(line)) {
                 ServicePattern pattern = patternShortOfShare(line, planned);
                 leaveDepot(line, pattern, "entered service on line %s towards %s as planned (%d trains)".formatted(
-                        line.id(), station(pattern.towardsStationId(0, 1)).name(), planned));
+                        line.id(), topo.station(pattern.towardsStationId(0, 1)).name(), planned));
             }
         }
     }
@@ -1563,7 +1394,7 @@ public final class SimulationEngine {
         if (strategy.dispatchesFromDepot()) {
             return;
         }
-        for (Line line : lines.values()) {
+        for (Line line : topo.lines()) {
             if (line.fleetPlan().isEmpty()) {
                 continue;
             }
@@ -1582,14 +1413,14 @@ public final class SimulationEngine {
      * medium level, a train that is standing at the first terminal goes back to the depot instead.
      */
     private void reviewFleets() {
-        for (Line line : lines.values()) {
+        for (Line line : topo.lines()) {
             double forecast = lineForecast(line);
             int planned = line.plannedTrains(simTime);
             if (depot.get(line.id()) > 0 && forecast >= OVERLOAD_HIGH && canLeaveDepot(line)
                     && trainsComingOut(line.id()) == 0) {
                 ServicePattern pattern = mostOverloadedPattern(line);
                 leaveDepot(line, pattern, "left the depot to relieve line %s towards %s".formatted(line.id(),
-                        station(pattern.towardsStationId(0, 1)).name()));
+                        topo.station(pattern.towardsStationId(0, 1)).name()));
             } else if (forecast < OVERLOAD_MEDIUM && runningTrains(line.id()) > planned) {
                 withdrawAtDepot(line, planned);
             }
@@ -1642,7 +1473,7 @@ public final class SimulationEngine {
     private ServicePattern patternShortOfShare(Line line, int planned) {
         ServicePattern best = null;
         double worst = Double.NEGATIVE_INFINITY;
-        for (ServicePattern p : patternsByLine.get(line.id())) {
+        for (ServicePattern p : topo.patternsOf(line.id())) {
             double deficit = plannedShare(line, p, planned) - runningOnPattern(p.id());
             if (deficit > worst + 1e-9) {
                 worst = deficit;
@@ -1683,7 +1514,7 @@ public final class SimulationEngine {
      */
     double patternForecast(Line line, ServicePattern p) {
         double mult = DemandProfile.multiplier(simTime + DISPATCH_FORECAST_SECONDS / 2);
-        int bit = 1 << patternsByLine.get(line.id()).indexOf(p);
+        int bit = 1 << topo.patternsOf(line.id()).indexOf(p);
         Map<StationState.QueueKey, Double> lineRates = new java.util.HashMap<>();
         double worst = 0;
         for (String sid : line.allStationIds()) {
@@ -1709,7 +1540,7 @@ public final class SimulationEngine {
 
     /** The service pattern a spare train should run: the one with the worst forecast, the main route on a tie. */
     private ServicePattern mostOverloadedPattern(Line line) {
-        List<ServicePattern> own = patternsByLine.get(line.id());
+        List<ServicePattern> own = topo.patternsOf(line.id());
         ServicePattern best = own.get(0);
         if (own.size() == 1) {
             return best;
@@ -1770,13 +1601,13 @@ public final class SimulationEngine {
             if (run.remaining > 0) {
                 continue;
             }
-            Line line = lines.get(run.lineId);
+            Line line = topo.line(run.lineId);
             if (run.inbound) {
                 depot.merge(run.lineId, 1, Integer::sum);
                 it.remove();
             } else if (depotExitClear(line)) {
                 it.remove();
-                enterService(line, patterns.get(run.patternId), run.trainId, run.reason);
+                enterService(line, topo.pattern(run.patternId), run.trainId, run.reason);
             }
         }
     }
@@ -1804,7 +1635,7 @@ public final class SimulationEngine {
      */
     private void enterService(Line line, ServicePattern pattern, String id, String reason) {
         TrainState t = new TrainState(id, line.id(), pattern.id(), line.trainCapacity(),
-                network.stations().size());
+                topo.network().stations().size());
         t.stop = 0;
         t.scheduledArrival = simTime;
         t.phase = TrainPhase.DWELLING;
@@ -1954,7 +1785,7 @@ public final class SimulationEngine {
         double share = lineRate > 0 ? rate / lineRate : 0;
         Map<Integer, Double> demand = groupDemand(st, key, horizon, mult);
         Map<Integer, Double> relief = new java.util.HashMap<>();
-        List<ServicePattern> own = patternsByLine.get(key.lineId());
+        List<ServicePattern> own = topo.patternsOf(key.lineId());
         for (TrainState t : trains) {
             if (!t.lineId.equals(key.lineId())) {
                 continue;
@@ -1999,14 +1830,14 @@ public final class SimulationEngine {
         double[] arrivals = st.arrivalShare.getOrDefault(key, new double[queued.length]);
         double queuedTotal = StationState.sum(queued);
         double arrivalTotal = StationState.sum(arrivals);
-        double perSecond = station(st.id).baseArrivalsPerMinute() * mult / 60.0;
+        double perSecond = topo.station(st.id).baseArrivalsPerMinute() * mult / 60.0;
         double transfers = st.recentTransfers.getOrDefault(key, 0.0) / TRANSFER_RATE_WINDOW_SECONDS;
-        List<ServicePattern> own = patternsByLine.get(key.lineId());
+        List<ServicePattern> own = topo.patternsOf(key.lineId());
         List<boolean[]> boards = new ArrayList<>();
         int all = 0;
         for (int i = 0; i < own.size(); i++) {
-            int stop = callingStop(own.get(i), st.id, key.direction());
-            boards.add(stop < 0 ? null : routes.boards(routes.patternIndex(own.get(i).id()), stop));
+            int stop = NetworkTopology.callingStop(own.get(i), st.id, key.direction());
+            boards.add(stop < 0 ? null : topo.routes().boards(topo.routes().patternIndex(own.get(i).id()), stop));
             all |= stop < 0 ? 0 : 1 << i;
         }
         Map<Integer, Double> demand = new java.util.TreeMap<>();
@@ -2037,7 +1868,7 @@ public final class SimulationEngine {
      */
     private double lineBoardingRate(StationState.QueueKey key, double mult) {
         double lineRate = 0;
-        for (String sid : lines.get(key.lineId()).allStationIds()) {
+        for (String sid : topo.line(key.lineId()).allStationIds()) {
             lineRate += boardingRate(stations.get(sid), key, mult);
         }
         return lineRate;
@@ -2048,7 +1879,7 @@ public final class SimulationEngine {
         if (!st.waiting.containsKey(key)) {
             return 0;
         }
-        double newTrips = station(st.id).baseArrivalsPerMinute() * demandMultiplier / 60.0
+        double newTrips = topo.station(st.id).baseArrivalsPerMinute() * demandMultiplier / 60.0
                 * st.arrivalShare(key);
         double transfers = st.recentTransfers.getOrDefault(key, 0.0) / TRANSFER_RATE_WINDOW_SECONDS;
         return newTrips + transfers;
@@ -2056,7 +1887,7 @@ public final class SimulationEngine {
 
     /** Loop stop at which {@code t} next calls at {@code stationId} ready to leave in {@code direction}. */
     private int nextCallStop(TrainState t, ServicePattern p, String stationId, int direction) {
-        double[] cum = cumulativeStopSeconds.get(p.id());
+        double[] cum = topo.cumulativeStopSeconds(p.id());
         double total = cum[p.loopLength()];
         double pos = loopPosition(t);
         double best = Double.MAX_VALUE;
@@ -2078,7 +1909,7 @@ public final class SimulationEngine {
 
     /** Nominal seconds until {@code t} reaches loop stop {@code stop}, plus any time it is blocked. */
     private double secondsUntilStop(TrainState t, ServicePattern p, int stop) {
-        double[] cum = cumulativeStopSeconds.get(p.id());
+        double[] cum = topo.cumulativeStopSeconds(p.id());
         double d = cum[stop] - loopPosition(t);
         if (d <= 0) {
             d += cum[p.loopLength()];
@@ -2091,13 +1922,13 @@ public final class SimulationEngine {
      * (everyone alighting at or before that stop frees their place).
      */
     double passengersAboardAfter(TrainState t, ServicePattern p, int stop) {
-        int patternIdx = routes.patternIndex(t.patternId);
+        int patternIdx = topo.routes().patternIndex(t.patternId);
         boolean[] aboard = new boolean[t.onboard.length];
         java.util.Arrays.fill(aboard, true);
         int k = t.stop;
         do {
             k = (k + 1) % p.loopLength();
-            boolean[] stays = routes.staysAboard(patternIdx, k);
+            boolean[] stays = topo.routes().staysAboard(patternIdx, k);
             for (int d = 0; d < aboard.length; d++) {
                 aboard[d] &= stays[d];
             }
@@ -2119,14 +1950,14 @@ public final class SimulationEngine {
      * call, at the first time it leaves the station. A closed station's board is empty: trains run through.
      */
     public List<Departure> departures(String stationId, double horizon) {
-        station(stationId); // validate
+        topo.station(stationId); // validate
         List<Departure> board = new ArrayList<>();
         if (closedStations.containsKey(stationId)) {
             return board; // trains run through without stopping
         }
         for (TrainState t : trains) {
             ServicePattern p = pattern(t);
-            double[] cum = cumulativeStopSeconds.get(p.id());
+            double[] cum = topo.cumulativeStopSeconds(p.id());
             double loop = cum[p.loopLength()];
             int best = -1;
             double bestAhead = Double.MAX_VALUE;
@@ -2150,7 +1981,7 @@ public final class SimulationEngine {
             double planned = plannedDeparture(t) + bestAhead;
             double expected = bestAhead == 0
                     ? simTime + Math.max(0, t.blockedRemaining) + remainingAtPlatform(t)
-                    : simTime + secondsUntilStop(t, p, best) + nominalDwell(p, best);
+                    : simTime + secondsUntilStop(t, p, best) + topo.nominalDwell(p, best);
             if (expected - simTime > horizon) {
                 continue;
             }
@@ -2175,7 +2006,7 @@ public final class SimulationEngine {
      * service pattern of the line leaving the station in the queue's direction.
      */
     private String towards(StationState.QueueKey key, String stationId) {
-        for (ServicePattern p : patternsByLine.get(key.lineId())) {
+        for (ServicePattern p : topo.patternsOf(key.lineId())) {
             int pos = p.stationIds().indexOf(stationId);
             if (pos >= 0 && p.nextPosition(pos, key.direction()) >= 0) {
                 return p.towardsStationId(pos, key.direction());
@@ -2192,7 +2023,7 @@ public final class SimulationEngine {
             String prev = overloadState.put(sid, risk);
             if ("HIGH".equals(risk) && !"HIGH".equals(prev)) {
                 emit(SimEvent.Type.OVERLOAD_PREDICTED, sid,
-                        "Station " + station(sid).name() + " is predicted to be overloaded within 15 min");
+                        "Station " + topo.station(sid).name() + " is predicted to be overloaded within 15 min");
             }
         }
         return predicted;
@@ -2212,10 +2043,10 @@ public final class SimulationEngine {
         List<SimulationSnapshot.TrainView> trainViews = new ArrayList<>();
         for (TrainState t : trains) {
             ServicePattern p = pattern(t);
-            Station from = station(p.stationAtStop(t.stop));
-            Station to = station(p.stationAtStop((t.stop + 1) % p.loopLength()));
+            Station from = topo.station(p.stationAtStop(t.stop));
+            Station to = topo.station(p.stationAtStop((t.stop + 1) % p.loopLength()));
             double progress = t.phase == TrainPhase.RUNNING ? Math.min(1, t.segmentElapsed / t.segmentDuration) : 0;
-            LineTrack track = tracks.get(t.lineId).stream().filter(tr -> tr.covers(from.id(), to.id()))
+            LineTrack track = topo.tracks(t.lineId).stream().filter(tr -> tr.covers(from.id(), to.id()))
                     .findFirst().orElse(null);
             double[] latLon = track != null
                     ? track.position(from.id(), to.id(), progress)
@@ -2268,22 +2099,22 @@ public final class SimulationEngine {
         }
         for (SectionClosure c : closures) {
             views.add(incidentView(SimulationSnapshot.IncidentKind.SECTION_CLOSURE, c.lineId,
-                    "Track %s–%s on line %s closed".formatted(stationName(c.fromStationId),
-                            stationName(c.toStationId), c.lineId),
+                    "Track %s–%s on line %s closed".formatted(topo.stationName(c.fromStationId),
+                            topo.stationName(c.toStationId), c.lineId),
                     c.startedAt, c.remainingSeconds));
         }
         closedStations.forEach((id, remaining) -> views.add(incidentView(
                 SimulationSnapshot.IncidentKind.STATION_CLOSURE, id,
-                "Station " + station(id).name() + " closed",
+                "Station " + topo.station(id).name() + " closed",
                 stationClosedSince.getOrDefault(id, simTime), remaining)));
         powerOff.forEach((lineId, remaining) -> views.add(incidentView(
                 SimulationSnapshot.IncidentKind.POWER_FAILURE, lineId,
-                "No traction power on line " + network.line(lineId).name(),
+                "No traction power on line " + topo.network().line(lineId).name(),
                 powerOffSince.getOrDefault(lineId, simTime), remaining)));
         for (SectionalPowerCut c : sectionalPowerCuts) {
             views.add(incidentView(SimulationSnapshot.IncidentKind.POWER_FAILURE, c.lineId,
-                    "No traction power between %s and %s on line %s".formatted(stationName(c.fromStationId),
-                            stationName(c.toStationId), network.line(c.lineId).name()),
+                    "No traction power between %s and %s on line %s".formatted(topo.stationName(c.fromStationId),
+                            topo.stationName(c.toStationId), topo.network().line(c.lineId).name()),
                     c.startedAt, c.remainingSeconds));
         }
         views.sort(Comparator.comparingDouble(SimulationSnapshot.ActiveIncidentView::remainingSeconds));
@@ -2324,7 +2155,7 @@ public final class SimulationEngine {
     /** Trains running on each line, every line listed (0 when none runs); trains on depot runs are not in service. */
     Map<String, Integer> trainsInServiceByLine() {
         Map<String, Integer> byLine = new TreeMap<>();
-        for (String lineId : lines.keySet()) {
+        for (String lineId : topo.lineIds()) {
             byLine.put(lineId, 0);
         }
         for (TrainState t : trains) {
@@ -2339,7 +2170,7 @@ public final class SimulationEngine {
      */
     public double headwayCv() {
         List<Double> cvs = new ArrayList<>();
-        for (ServicePattern p : patterns.values()) {
+        for (ServicePattern p : topo.patterns()) {
             List<TrainState> lt = trains.stream().filter(t -> t.patternId.equals(p.id()))
                     .sorted(Comparator.comparingDouble(this::loopPosition)).toList();
             if (lt.size() < 2) {
@@ -2362,7 +2193,7 @@ public final class SimulationEngine {
      */
     public Map<String, Double> trunkHeadwayCv() {
         Map<String, Double> result = new LinkedHashMap<>();
-        for (Line line : network.lines()) {
+        for (Line line : topo.network().lines()) {
             if (line.branches().isEmpty()) {
                 continue;
             }
@@ -2398,7 +2229,7 @@ public final class SimulationEngine {
 
     /** Logs a departure from the last station of a branched line's trunk for {@link #trunkHeadwayCv()}. */
     private void recordTrunkDeparture(TrainState t, ServicePattern p) {
-        String trunkEnd = trunkEnds.get(t.lineId);
+        String trunkEnd = topo.trunkEnd(t.lineId);
         if (trunkEnd == null || !p.stationAtStop(t.stop).equals(trunkEnd)) {
             return;
         }
@@ -2477,7 +2308,9 @@ public final class SimulationEngine {
      * waiting. Detraining moves passengers from the first to the second, so travel-time comparisons use this sum.
      */
     public double passengerRideAndWalkSeconds() { return rideSeconds + walkSeconds; }
-    public MetroNetwork network() { return network; }
+    public MetroNetwork network() { return topo.network(); }
+    /** The static network data this engine and all its copies share. */
+    NetworkTopology topology() { return topo; }
     public void setRecordArrivals(boolean record) { this.recordArrivals = record; }
     public List<TrainState> trains() { return List.copyOf(trains); }
 
@@ -2520,22 +2353,22 @@ public final class SimulationEngine {
     /** Passengers waiting at a station for one line and direction who are heading to {@code destinationId}. */
     public double stationWaiting(String stationId, String lineId, int direction, String destinationId) {
         double[] queue = stations.get(stationId).waiting.get(new StationState.QueueKey(lineId, direction));
-        return queue == null ? 0 : queue[routes.index(destinationId)];
+        return queue == null ? 0 : queue[topo.routes().index(destinationId)];
     }
 
     /** Passengers on board {@code trainId} heading to {@code destinationId}. */
     public double trainPassengersTo(String trainId, String destinationId) {
-        return train(trainId).onboard[routes.index(destinationId)];
+        return train(trainId).onboard[topo.routes().index(destinationId)];
     }
 
     /** Fraction of trips entering at {@code originId} that travel to {@code destinationId}. */
     public double odShare(String originId, String destinationId) {
-        return od.share(routes.index(originId), routes.index(destinationId));
+        return topo.od().share(topo.routes().index(originId), topo.routes().index(destinationId));
     }
 
     /** Lines a passenger from {@code originId} to {@code destinationId} rides, in order. */
     public List<String> route(String originId, String destinationId) {
-        return routes.linesRidden(routes.index(originId), routes.index(destinationId));
+        return topo.routes().linesRidden(topo.routes().index(originId), topo.routes().index(destinationId));
     }
 
     public double stationDelivered(String stationId) { return stations.get(stationId).delivered; }
