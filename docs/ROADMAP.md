@@ -130,6 +130,21 @@ Mark items `[x]` when merged.
 - [x] Rebuild per-minute KPIs from the retained telemetry topics on demand (replay the Kafka backlog into a fresh
       `minute_kpi` range), e.g. after a fix to the aggregation
 
+### Engine decomposition
+
+`SimulationEngine` grew to about 2,500 lines holding every responsibility of the simulation. Each step moves one
+cohesive part into its own class in `com.metromind.sim`, with no change in behaviour (the existing tests and the
+deterministic snapshots prove it). The goal is an engine under 1,200 lines that owns the clock and train movement
+and delegates the rest. New behaviour goes into the collaborator it belongs to, not into the engine.
+
+- [x] Network topology: lookups and nominal timings in `NetworkTopology`, built once and shared by every engine copy
+- [ ] Queue forecast: `predictWaiting`, `nextCallStop`, `secondsUntilStop` and the departure board in a forecaster
+- [ ] Fleet and depot: fleet plans, depot runs and spare-train dispatching in a fleet manager
+- [ ] Incidents: section and station closures, power cuts, door faults and detrainment in an incident state
+- [ ] Headway control: holding, short turns and skip-stop decisions in a headway controller
+- [ ] Signalling: blocks, platform occupancy and flat crossings in a signalling model
+- [ ] Snapshot and metrics assembly in a snapshot builder
+
 ### Frontend
 - [x] Charts: delay and waiting over time
 - [x] Click a train or station for a detail drawer
