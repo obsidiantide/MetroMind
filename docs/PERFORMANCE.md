@@ -22,7 +22,8 @@ Add `-p network=baku` to run one network only, or `-prof gc` to see allocation p
 
 - `step`: one simulated second (demand, train movement, signalling, dispatching);
 - `snapshot`: the state published after the tick, including a 15-minute queue forecast for every station that
-  drives the overload alerts and the dashboard's risk colours.
+  drives the overload alerts and the dashboard's risk colours;
+- `copy`: the deep copy of the live engine that every what-if run starts from (two per strategy compared).
 
 Each runs on the bundled Baku network (25 stations, 3 lines, a branch) and on a synthetic grid of ten 20-station
 lines linked at interchanges (191 stations), both at the morning peak after half an hour of simulation.
@@ -60,3 +61,21 @@ publishing of a tick, and it grew with the square of the network. `step` was not
 
 What is left in `snapshot` on the grid is per train and queue (`nextCallStop`, `passengersAboardAfter`); indexing
 each pattern's stops by station would be the next step if larger networks need it.
+
+## Engine copy: shared network topology
+
+**Change.** Everything the engine derives from the network file and never changes while it runs (station and
+pattern lookups, nominal stop timings, track alignments, neighbours, flat crossings, routes and demand shares) moved
+out of `SimulationEngine` into `NetworkTopology`. Copies of an engine now share that one object instead of copying
+eleven maps each time. This was a refactor first (see the roadmap's "Engine decomposition"); the speed-up is a side
+effect, measured with the new `copy` benchmark.
+
+**Result** (JMH average time, 1 fork, 5 × 1 s after 3 × 1 s warm-up, same container before and after):
+
+| Benchmark | Network | Before    | After     | Speed-up |
+|-----------|---------|-----------|-----------|----------|
+| `copy`    | Baku    | 9.4 µs    | 7.4 µs    | 1.3×     |
+| `copy`    | grid    | 189.4 µs  | 169.4 µs  | 1.1×     |
+
+The gain is small because most of a copy is the moving state (every station's queues by destination, every train's
+passengers by destination), which has to be copied. On the grid that state dominates.
