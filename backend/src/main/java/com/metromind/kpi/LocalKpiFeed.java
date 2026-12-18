@@ -1,6 +1,6 @@
 package com.metromind.kpi;
 
-import com.metromind.sim.SimEvent;
+import com.metromind.sim.EventCursor;
 import com.metromind.sim.SimulationSnapshot;
 import com.metromind.sim.SnapshotListener;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -15,7 +15,7 @@ import org.springframework.stereotype.Component;
 public class LocalKpiFeed implements SnapshotListener {
 
     private final KpiRecorder recorder;
-    private double lastEventTime = Double.NEGATIVE_INFINITY;
+    private final EventCursor events = new EventCursor();
 
     public LocalKpiFeed(KpiRecorder recorder) {
         this.recorder = recorder;
@@ -27,13 +27,6 @@ public class LocalKpiFeed implements SnapshotListener {
             recorder.position(snapshot.simTime(), t);
         }
         recorder.metrics(snapshot.simTime(), snapshot.metrics());
-        double newest = lastEventTime;
-        for (SimEvent e : snapshot.recentEvents()) {
-            if (e.simTime() > lastEventTime) {
-                recorder.event(e);
-                newest = Math.max(newest, e.simTime());
-            }
-        }
-        lastEventTime = newest;
+        events.forEachFresh(snapshot.recentEvents(), recorder::event);
     }
 }
