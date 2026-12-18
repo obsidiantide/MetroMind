@@ -23,6 +23,7 @@
         <!-- 1.21.4+ talks to Docker Engine 29, which rejects the API version 1.21.3 requests. -->
         <testcontainers.version>1.21.4</testcontainers.version>
         <jmh.version>1.37</jmh.version>
+        <jacoco.version>0.8.16</jacoco.version>
     </properties>
 
     <dependencies>
@@ -154,6 +155,33 @@
                         </goals>
                     </execution>
                 </executions>
+            </plugin>
+            <!-- Line and branch coverage of the unit and API tests: target/site/jacoco/ (HTML, CSV, XML). -->
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>${jacoco.version}</version>
+                <executions>
+                    <execution>
+                        <id>prepare-agent</id>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>report</id>
+                        <phase>test</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+                </executions>
+                <configuration>
+                    <excludes>
+                        <!-- JMH-generated benchmark harness -->
+                        <exclude>**/jmh_generated/**</exclude>
+                    </excludes>
+                </configuration>
             </plugin>
         </plugins>
     </build>
