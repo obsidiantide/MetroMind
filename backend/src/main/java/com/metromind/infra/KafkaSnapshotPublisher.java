@@ -1,7 +1,7 @@
 package com.metromind.infra;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.metromind.sim.SimEvent;
+import com.metromind.sim.EventCursor;
 import com.metromind.sim.SimulationSnapshot;
 import com.metromind.sim.SnapshotListener;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -24,7 +24,7 @@ public class KafkaSnapshotPublisher implements SnapshotListener {
 
     private final KafkaTemplate<String, String> kafka;
     private final VersionedPayloads payloads;
-    private double lastEventTime = Double.NEGATIVE_INFINITY;
+    private final EventCursor events = new EventCursor();
 
     public KafkaSnapshotPublisher(KafkaTemplate<String, String> kafka, ObjectMapper mapper) {
         this.kafka = kafka;
@@ -36,14 +36,7 @@ public class KafkaSnapshotPublisher implements SnapshotListener {
         for (SimulationSnapshot.TrainView t : snapshot.trains()) {
             kafka.send(POSITIONS_TOPIC, t.id(), json(new Position(snapshot.simTime(), t)));
         }
-        double newest = lastEventTime;
-        for (SimEvent e : snapshot.recentEvents()) {
-            if (e.simTime() > lastEventTime) {
-                kafka.send(EVENTS_TOPIC, e.subjectId(), json(e));
-                newest = Math.max(newest, e.simTime());
-            }
-        }
-        lastEventTime = newest;
+        events.forEachFresh(snapshot.recentEvents(), e -> kafka.send(EVENTS_TOPIC, e.subjectId(), json(e)));
         kafka.send(METRICS_TOPIC, "network", json(new NetworkMetrics(snapshot.simTime(), snapshot.metrics())));
     }
 
