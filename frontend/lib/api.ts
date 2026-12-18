@@ -4,6 +4,7 @@ import type {
   MetroNetwork,
   MinuteKpi,
 } from "./types";
+import { DEMO, demoCall } from "./demo";
 
 /** Query parameters of a benchmark request; spreads and late reliefs left out use the live engine's. */
 function benchmarkQuery(r: BenchmarkRequest) {
@@ -22,6 +23,7 @@ export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080
 export const WS_URL = process.env.NEXT_PUBLIC_WS_URL ?? API_URL.replace(/^http/, "ws") + "/ws";
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  if (DEMO) return demoCall<T>(path, init);
   const res = await fetch(API_URL + path, {
     ...init,
     headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
@@ -113,6 +115,7 @@ export const api = {
 
 /** DELETE on a job: the job as it now stands, also when it had already finished (409). */
 async function cancelJob<J>(path: string): Promise<J> {
+  if (DEMO) return demoCall<J>(path, { method: "DELETE" });
   const res = await fetch(`${API_URL}${path}`, { method: "DELETE" });
   if (!res.ok && res.status !== 409) throw new Error(`${res.status} ${await res.text()}`);
   return (await res.json()) as J;
