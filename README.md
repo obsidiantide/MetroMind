@@ -6,6 +6,9 @@ detects delays, predicts overcrowded stations and answers the key operational qu
 > *Train RED-3 is stuck for 4 minutes. What happens to every other train and station in the next 30 minutes,
 > and which dispatching strategy limits the damage best?*
 
+**🌐 Live demo:** [metromind-kappa.vercel.app](https://metromind-kappa.vercel.app): a recorded morning peak on the Baku
+network, replayed in the browser without a backend.
+
 ![MetroMind dashboard](docs/screenshot.png)
 
 ## What it does
@@ -90,6 +93,10 @@ Backend without any infrastructure (simulation + WebSocket only):
 cd backend && mvn spring-boot:run -Dspring-boot.run.profiles=standalone
 cd frontend && npm install && npm run dev
 ```
+
+Static demo without a backend (what the live demo runs): `cd frontend && NEXT_PUBLIC_DEMO=1 npm run build`
+exports `out/`, which replays the recording in `public/demo/`. To record a new one, run the backend in the
+standalone profile and then `node scripts/record-demo.mjs` from `frontend/`.
 
 Infra in Docker, backend from the IDE: `docker compose up -d postgres redis kafka`, then run
 `MetroMindApplication` with the default profile.
