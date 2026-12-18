@@ -29,7 +29,8 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Cost of one live tick: a second of simulation ({@code step}) and the snapshot the service publishes after it
- * ({@code snapshot}, which forecasts every station's queues 15 minutes ahead). Measured on the bundled Baku network
+ * ({@code snapshot}, which forecasts every station's queues 15 minutes ahead); and of the engine copy every what-if
+ * run starts from ({@code copy}). Measured on the bundled Baku network
  * and on a synthetic grid of ten 20-station lines (191 stations), to show how each grows with the network.
  * Not a unit test: run it by hand as described in docs/PERFORMANCE.md.
  */
@@ -57,6 +58,12 @@ public class SnapshotBenchmark {
     @Benchmark
     public SimulationSnapshot snapshot() {
         return engine.snapshot();
+    }
+
+    /** A deep copy of the live engine: what every what-if run starts from, twice per strategy. */
+    @Benchmark
+    public SimulationEngine copy() {
+        return engine.copy();
     }
 
     @Benchmark
