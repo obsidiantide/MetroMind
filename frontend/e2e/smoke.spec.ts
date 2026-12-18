@@ -29,3 +29,16 @@ test("dashboard draws the live network and opens a station drawer", async ({ pag
   await page.keyboard.press("Escape");
   await expect(drawer).toBeHidden();
 });
+
+test("fleet chart sets each line's planned trains against those running", async ({ page, request }) => {
+  const network = (await (await request.get(`${API_URL}/api/network`)).json()) as MetroNetwork;
+
+  await page.goto("/");
+  const fleet = page.getByRole("region", { name: "Planned and running trains" });
+  await expect(fleet).toBeVisible();
+  // The first simulated minute closes a few seconds in at the default speed; until then the chart looks every 6 s.
+  for (const line of network.lines) {
+    await expect(fleet.getByRole("img", { name: line.name })).toBeVisible({ timeout: 30_000 });
+  }
+  await expect(fleet.locator(".chart-legend").first()).toContainText("planned");
+});

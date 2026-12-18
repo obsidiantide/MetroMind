@@ -141,6 +141,11 @@ export interface MinuteKpi {
   /** Passengers waiting on platforms network-wide: mean and peak over the minute. */
   averageWaiting: number; maxWaiting: number;
   averageHeadwayCv: number; delayAlerts: number; incidents: number;
+  /**
+   * Mean trains in service on each line over the minute, to set against its fleet plan; empty or absent for minutes
+   * aggregated before the per-line count existed.
+   */
+  averageTrainsByLine?: Record<string, number>;
 }
 /** One row of a station departure board (`GET /api/stations/{id}/departures`); times in simulated seconds. */
 export interface Departure {

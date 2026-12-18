@@ -6,7 +6,9 @@ import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
@@ -14,6 +16,22 @@ import static org.assertj.core.api.Assertions.within;
 class SimulationEngineTest {
 
     private static final double START = 8 * 3600;
+
+    @Test
+    void metricsCountTrainsInServiceOnEveryLine() {
+        SimulationEngine engine = new SimulationEngine(TestNetworks.twoLines(), START, HeadwayStrategy.NO_CONTROL);
+        engine.run(300, 1);
+
+        SimulationSnapshot.Metrics metrics = engine.snapshot().metrics();
+        Map<String, Long> running = engine.trains().stream()
+                .collect(Collectors.groupingBy(TrainState::lineId, Collectors.counting()));
+        assertThat(metrics.trainsInServiceByLine()).containsOnlyKeys("L1", "L2");
+        assertThat(metrics.trainsInServiceByLine().get("L1")).isEqualTo(running.get("L1").intValue());
+        assertThat(metrics.trainsInServiceByLine().get("L2")).isEqualTo(2);
+        assertThat(metrics.trainsInServiceByLine().values().stream().mapToInt(Integer::intValue).sum())
+                .isEqualTo(metrics.trainsInService());
+        assertThat(metrics.trainsInServiceByLine().keySet()).as("listed in line id order").containsExactly("L1", "L2");
+    }
 
     @Test
     void loopMapsStopsToStationsInBothDirections() {
