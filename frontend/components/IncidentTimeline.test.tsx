@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { IncidentTimeline } from "@/components/IncidentTimeline";
 import { snapshot } from "@/test/fixtures";
@@ -52,5 +52,21 @@ describe("IncidentTimeline", () => {
     expect(screen.getByText("07:50")).toBeTruthy();
     expect(screen.getByText("now 08:00")).toBeTruthy();
     expect(screen.getByText("08:20")).toBeTruthy();
+  });
+
+  it("lists the incidents and says when each began and clears, with the bars hidden from screen readers", () => {
+    const { container } = render(<IncidentTimeline snapshot={snapshot({ activeIncidents: [
+      incident(),
+      incident({ kind: "POWER_FAILURE", subjectId: "S3-S4", description: "Power cut S3-S4", startedAt: NOW - 60,
+                 clearsAt: NOW + 1500, remainingSeconds: 1500 }),
+    ] })} />);
+
+    const rows = within(screen.getByRole("list")).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "Breakdown RED-1 broken down10m 00s left, began 07:50, clears at 08:10",
+      "Power failure Power cut S3-S425m 00s left, began 07:59, clears at 08:25",
+    ]);
+    const hidden = Array.from(container.querySelectorAll('[aria-hidden="true"]'));
+    expect(hidden.map((h) => h.className)).toEqual(["timeline-track", "timeline-track", "timeline-axis muted"]);
   });
 });
