@@ -783,10 +783,12 @@ closed section or station reopens when its time is up. Snapshots list what is st
   "startedAt": 28800.0, "clearsAt": 29700.0, "remainingSeconds": 412.0 }
 ```
 
-`kind` is `TRAIN_DELAY`, `BREAKDOWN`, `SECTION_CLOSURE` or `STATION_CLOSURE`. A second incident on a stopped train
+`kind` is `TRAIN_DELAY`, `BREAKDOWN`, `SECTION_CLOSURE`, `STATION_CLOSURE`, `DOOR_FAULT` or `POWER_FAILURE`. A second incident on a stopped train
 extends the stoppage and keeps its start; a breakdown on a delayed train turns it into a breakdown. Extending a
 closure keeps its start too. The dashboard draws these as a timeline: elapsed time faded, remaining time solid,
-with a countdown to each clearing.
+with a countdown to each clearing. The timeline is an ordered list, and each row also states in words when its
+incident began and clears, so a screen reader (which skips the bars) or a touch screen (which never shows the hover
+titles) gets the same information.
 
 ### Incident history
 

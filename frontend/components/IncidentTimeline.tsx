@@ -22,6 +22,10 @@ const KIND_LABEL: Record<IncidentKind, string> = {
 /**
  * Gantt-style view of the incidents in force: each bar runs from when the incident began to when it clears on its
  * own, on a shared time axis that starts at the oldest incident and ends at the last clearing time.
+ *
+ * <p>The incidents form an ordered list. Each row also says in words when its incident began and clears, so the
+ * timeline reads the same to a screen reader, where the bars and the axis are hidden, and on a touch screen, where the
+ * hover titles never show.
  */
 export function IncidentTimeline({ snapshot }: { snapshot: Snapshot }) {
   const incidents: ActiveIncidentView[] = snapshot.activeIncidents ?? [];
@@ -36,23 +40,28 @@ export function IncidentTimeline({ snapshot }: { snapshot: Snapshot }) {
   return (
     <section className="panel" aria-label="Incident clearing timeline">
       <h2>Incidents clearing</h2>
-      <div className="timeline">
+      {/* role="list" keeps the list for VoiceOver, which drops it from lists styled with list-style: none. */}
+      <ol className="timeline" role="list">
         {incidents.map((i) => (
-          <div key={`${i.kind}-${i.subjectId}-${i.startedAt}`} className="timeline-row">
+          <li key={`${i.kind}-${i.subjectId}-${i.startedAt}`} className="timeline-row">
             <span title={i.description}>
               <b style={{ color: KIND_COLOR[i.kind] }}>{KIND_LABEL[i.kind]}</b> {i.description}
             </span>
-            <div className="timeline-track">
+            {/* The bars repeat the times spoken below, so screen readers skip them. */}
+            <div className="timeline-track" aria-hidden="true">
               <div className="timeline-bar timeline-elapsed"
                    style={{ left: pct(i.startedAt), width: width(i.startedAt, now), background: KIND_COLOR[i.kind] }} />
               <div className="timeline-bar"
                    style={{ left: pct(now), width: width(now, i.clearsAt), background: KIND_COLOR[i.kind] }} />
             </div>
-            <span className="muted" title={`Clears at ${clock(i.clearsAt)}`}>{duration(i.remainingSeconds)}</span>
-          </div>
+            <span className="muted" title={`Clears at ${clock(i.clearsAt)}`}>
+              {duration(i.remainingSeconds)}
+              <span className="sr-only"> left, began {clock(i.startedAt)}, clears at {clock(i.clearsAt)}</span>
+            </span>
+          </li>
         ))}
-      </div>
-      <div className="timeline-axis muted">
+      </ol>
+      <div className="timeline-axis muted" aria-hidden="true">
         <span>{clock(from)}</span>
         <span>now {clock(now)}</span>
         <span>{clock(to)}</span>

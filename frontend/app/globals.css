@@ -29,8 +29,10 @@ td, th { text-align: left; padding: 3px 4px; border-bottom: 1px solid var(--bord
 .events { max-height: 220px; overflow: auto; font-size: 12px; }
 .events div { padding: 2px 0; border-bottom: 1px solid var(--border); }
 .muted { color: var(--muted); }
+/* Read by screen readers, not drawn. */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 svg text { fill: var(--muted); font-size: 10px; }
-.timeline { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.timeline { display: flex; flex-direction: column; gap: 6px; font-size: 12px; list-style: none; margin: 0; padding: 0; }
 .timeline-row { display: grid; grid-template-columns: 220px 1fr 64px; gap: 8px; align-items: center; }
 .timeline-track { position: relative; height: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 5px; overflow: hidden; }
 .timeline-bar { position: absolute; top: 0; bottom: 0; border-radius: 4px; }
