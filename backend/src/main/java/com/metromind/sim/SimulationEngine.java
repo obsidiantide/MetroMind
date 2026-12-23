@@ -1692,55 +1692,7 @@ public final class SimulationEngine {
      * call, at the first time it leaves the station. A closed station's board is empty: trains run through.
      */
     public List<Departure> departures(String stationId, double horizon) {
-        topo.station(stationId); // validate
-        List<Departure> board = new ArrayList<>();
-        if (closedStations.containsKey(stationId)) {
-            return board; // trains run through without stopping
-        }
-        for (TrainState t : trains) {
-            ServicePattern p = pattern(t);
-            double[] cum = topo.cumulativeStopSeconds(p.id());
-            double loop = cum[p.loopLength()];
-            int best = -1;
-            double bestAhead = Double.MAX_VALUE;
-            for (int k = 0; k < p.loopLength(); k++) {
-                if (!p.stationAtStop(k).equals(stationId)) {
-                    continue;
-                }
-                double ahead = cum[k] - cum[t.stop];
-                boolean atPlatform = t.phase != TrainPhase.RUNNING && k == t.stop;
-                if (ahead < 0 || (ahead == 0 && !atPlatform)) {
-                    ahead += loop;
-                }
-                if (ahead < bestAhead) {
-                    bestAhead = ahead;
-                    best = k;
-                }
-            }
-            if (best < 0) {
-                continue;
-            }
-            double planned = plannedDeparture(t) + bestAhead;
-            double expected = bestAhead == 0
-                    ? simTime + Math.max(0, t.blockedRemaining) + remainingAtPlatform(t)
-                    : simTime + forecaster.secondsUntilStop(t, p, best) + topo.nominalDwell(p, best);
-            if (expected - simTime > horizon) {
-                continue;
-            }
-            String towards = p.towardsStationId(p.positionAtStop(best), p.directionAtStop(best));
-            board.add(new Departure(t.id, t.lineId, towards, planned, clock(planned), expected, expected - planned));
-        }
-        board.sort(Comparator.comparingDouble(Departure::expectedTime));
-        return board;
-    }
-
-    /** Seconds before a train standing at a platform is free to leave (ignoring signals). */
-    private double remainingAtPlatform(TrainState t) {
-        double remaining = t.phase == TrainPhase.WAITING_SIGNAL ? 0 : Math.max(0, t.phaseRemaining);
-        if (!t.holdDecided && pattern(t).isTimingStop(t.stop)) {
-            remaining = Math.max(remaining, plannedDeparture(t) - simTime);
-        }
-        return remaining;
+        return forecaster.departures(stationId, horizon);
     }
 
     /**

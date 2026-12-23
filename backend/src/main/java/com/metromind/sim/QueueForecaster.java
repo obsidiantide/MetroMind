@@ -5,6 +5,7 @@ import com.metromind.network.ServicePattern;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -12,8 +13,9 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * Forecasts of the platform queues: how many passengers will still be waiting at a station after a horizon, given
- * the trains due to call there and the room they have left.
+ * Forecasts of the platform queues and the departure boards: how many passengers will still be waiting at a
+ * station after a horizon, given the trains due to call there and the room they have left, and when each of those
+ * trains is due to leave.
  *
  * <p>The forecaster holds no state of its own. It reads the live trains and stations of one
  * {@link SimulationEngine}, which it is built with and which owns them, so a copy of the engine for a what-if run
@@ -319,6 +321,66 @@ final class QueueForecaster {
             if (aboard[d]) {
                 remaining += t.onboard[d];
             }
+        }
+        return remaining;
+    }
+
+    // ------------------------------------------------------------------ departure board
+
+    /**
+     * Departure board for a station: every train due to leave it within {@code horizon} seconds, in either
+     * direction, with its timetabled and expected departure, soonest expected first. A train counts once per
+     * call, at the first time it leaves the station. A closed station's board is empty: trains run through.
+     */
+    List<Departure> departures(String stationId, double horizon) {
+        topo.station(stationId); // validate
+        List<Departure> board = new ArrayList<>();
+        if (closedStations.containsKey(stationId)) {
+            return board; // trains run through without stopping
+        }
+        for (TrainState t : trains) {
+            ServicePattern p = topo.pattern(t.patternId);
+            double[] cum = topo.cumulativeStopSeconds(p.id());
+            double loop = cum[p.loopLength()];
+            int best = -1;
+            double bestAhead = Double.MAX_VALUE;
+            for (int k = 0; k < p.loopLength(); k++) {
+                if (!p.stationAtStop(k).equals(stationId)) {
+                    continue;
+                }
+                double ahead = cum[k] - cum[t.stop];
+                boolean atPlatform = t.phase != TrainPhase.RUNNING && k == t.stop;
+                if (ahead < 0 || (ahead == 0 && !atPlatform)) {
+                    ahead += loop;
+                }
+                if (ahead < bestAhead) {
+                    bestAhead = ahead;
+                    best = k;
+                }
+            }
+            if (best < 0) {
+                continue;
+            }
+            double planned = engine.plannedDeparture(t) + bestAhead;
+            double expected = bestAhead == 0
+                    ? engine.simTime() + Math.max(0, t.blockedRemaining) + remainingAtPlatform(t)
+                    : engine.simTime() + secondsUntilStop(t, p, best) + topo.nominalDwell(p, best);
+            if (expected - engine.simTime() > horizon) {
+                continue;
+            }
+            String towards = p.towardsStationId(p.positionAtStop(best), p.directionAtStop(best));
+            board.add(new Departure(t.id, t.lineId, towards, planned, SimulationEngine.clock(planned), expected,
+                    expected - planned));
+        }
+        board.sort(Comparator.comparingDouble(Departure::expectedTime));
+        return board;
+    }
+
+    /** Seconds before a train standing at a platform is free to leave (ignoring signals). */
+    private double remainingAtPlatform(TrainState t) {
+        double remaining = t.phase == TrainPhase.WAITING_SIGNAL ? 0 : Math.max(0, t.phaseRemaining);
+        if (!t.holdDecided && topo.pattern(t.patternId).isTimingStop(t.stop)) {
+            remaining = Math.max(remaining, engine.plannedDeparture(t) - engine.simTime());
         }
         return remaining;
     }
