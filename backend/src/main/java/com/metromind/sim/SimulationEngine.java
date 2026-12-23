@@ -2008,6 +2008,9 @@ public final class SimulationEngine {
     public void setRecordArrivals(boolean record) { this.recordArrivals = record; }
     public List<TrainState> trains() { return List.copyOf(trains); }
 
+    /** The forecaster reading this engine's trains and stations; for tests. */
+    QueueForecaster forecaster() { return forecaster; }
+
     public TrainState train(String id) {
         return trains.stream().filter(t -> t.id.equals(id)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("Unknown train " + id));
