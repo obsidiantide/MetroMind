@@ -75,6 +75,13 @@ a late train catch up, so a four-minute delay leaves a gap that only layover sla
 **Stack:** Java 21 · Spring Boot 3.5 · Spring Kafka · Spring Data Redis · PostgreSQL 16 + PostGIS · Flyway ·
 STOMP over WebSocket · Next.js 15 / React 19 / TypeScript · Docker Compose · GitHub Actions.
 
+**Inside the engine.** `SimulationEngine` owns the clock, the trains and the station queues, and is being split
+into collaborators in `com.metromind.sim` (see the "Engine decomposition" section of the [roadmap](docs/ROADMAP.md)).
+`NetworkTopology` holds what never changes during a run (lines, patterns, nominal timings, routes) and is shared by
+every engine copy. `QueueForecaster` answers forward-looking questions (passengers still waiting after a horizon,
+the overload forecasts that drive depot dispatching, the departure board); it keeps no state of its own and reads
+the engine that built it, so each what-if copy gets a forecaster over its own trains.
+
 ## Running
 
 Everything in Docker:
