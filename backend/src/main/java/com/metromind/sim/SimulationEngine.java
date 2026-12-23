@@ -140,7 +140,7 @@ public final class SimulationEngine {
 
     public SimulationEngine(MetroNetwork network, double startTime, HeadwayStrategy strategy) {
         this.topo = new NetworkTopology(network, NOMINAL_DWELL);
-        this.forecaster = new QueueForecaster(this, topo, trains, stations);
+        this.forecaster = new QueueForecaster(this, topo, trains, stations, closedStations);
         this.simTime = startTime;
         this.strategy = strategy;
         for (Line line : network.lines()) {
@@ -178,7 +178,7 @@ public final class SimulationEngine {
 
     private SimulationEngine(SimulationEngine other) {
         this.topo = other.topo;
-        this.forecaster = new QueueForecaster(this, topo, trains, stations);
+        this.forecaster = new QueueForecaster(this, topo, trains, stations, closedStations);
         other.trains.forEach(t -> this.trains.add(t.copy()));
         other.stations.forEach((k, v) -> this.stations.put(k, v.copy()));
         this.events.addAll(other.events);
@@ -1487,59 +1487,14 @@ public final class SimulationEngine {
         return best;
     }
 
-    /**
-     * Highest 15-minute forecast among the line's own platform queues, so overload on a crossing line does not
-     * draw trains onto this one. Closed stations are left out: no train can relieve them.
-     */
+    /** Highest dispatch-horizon forecast of the line's own queues; see {@link QueueForecaster#lineForecast}. */
     double lineForecast(Line line) {
-        double mult = DemandProfile.multiplier(simTime + DISPATCH_FORECAST_SECONDS / 2);
-        Map<StationState.QueueKey, Double> lineRates = new java.util.HashMap<>();
-        double worst = 0;
-        for (String sid : line.allStationIds()) {
-            if (closedStations.containsKey(sid)) {
-                continue;
-            }
-            StationState st = stations.get(sid);
-            double atStation = 0;
-            for (StationState.QueueKey key : st.waiting.keySet()) {
-                if (key.lineId().equals(line.id())) {
-                    atStation += forecaster.predictQueue(st, key, DISPATCH_FORECAST_SECONDS, mult, lineRates);
-                }
-            }
-            worst = Math.max(worst, atStation);
-        }
-        return worst;
+        return forecaster.lineForecast(line, DISPATCH_FORECAST_SECONDS);
     }
 
-    /**
-     * Highest 15-minute forecast of the passengers that trains of pattern {@code p} would take, over the line's
-     * stations: a passenger bound for a branch only weighs on that branch's pattern, one bound for a trunk station
-     * on every pattern. Closed stations are left out.
-     */
+    /** Highest dispatch-horizon forecast for pattern {@code p}; see {@link QueueForecaster#patternForecast}. */
     double patternForecast(Line line, ServicePattern p) {
-        double mult = DemandProfile.multiplier(simTime + DISPATCH_FORECAST_SECONDS / 2);
-        int bit = 1 << topo.patternsOf(line.id()).indexOf(p);
-        Map<StationState.QueueKey, Double> lineRates = new java.util.HashMap<>();
-        double worst = 0;
-        for (String sid : line.allStationIds()) {
-            if (closedStations.containsKey(sid)) {
-                continue;
-            }
-            StationState st = stations.get(sid);
-            double atStation = 0;
-            for (StationState.QueueKey key : st.waiting.keySet()) {
-                if (key.lineId().equals(line.id())) {
-                    for (Map.Entry<Integer, Double> g
-                            : forecaster.predictQueueGroups(st, key, DISPATCH_FORECAST_SECONDS, mult, lineRates).entrySet()) {
-                        if ((g.getKey() & bit) != 0) {
-                            atStation += g.getValue();
-                        }
-                    }
-                }
-            }
-            worst = Math.max(worst, atStation);
-        }
-        return worst;
+        return forecaster.patternForecast(line, p, DISPATCH_FORECAST_SECONDS);
     }
 
     /** The service pattern a spare train should run: the one with the worst forecast, the main route on a tie. */

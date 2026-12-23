@@ -1,5 +1,6 @@
 package com.metromind.sim;
 
+import com.metromind.network.Line;
 import com.metromind.network.ServicePattern;
 
 import java.util.ArrayList;
@@ -25,13 +26,16 @@ final class QueueForecaster {
     private final NetworkTopology topo;
     private final List<TrainState> trains;
     private final Map<String, StationState> stations;
+    /** Closed stations: no train can relieve their queues, so line-wide forecasts leave them out. */
+    private final Map<String, Double> closedStations;
 
     QueueForecaster(SimulationEngine engine, NetworkTopology topo, List<TrainState> trains,
-                    Map<String, StationState> stations) {
+                    Map<String, StationState> stations, Map<String, Double> closedStations) {
         this.engine = engine;
         this.topo = topo;
         this.trains = trains;
         this.stations = stations;
+        this.closedStations = closedStations;
     }
 
     /**
@@ -72,6 +76,61 @@ final class QueueForecaster {
             predicted += predictQueue(st, key, horizon, mult, lineRates);
         }
         return predicted + st.heldAtEntrance;
+    }
+
+    /**
+     * Highest forecast over {@code horizon} seconds among the line's own platform queues, so overload on a crossing
+     * line does not draw trains onto this one. Closed stations are left out: no train can relieve them.
+     */
+    double lineForecast(Line line, double horizon) {
+        double mult = DemandProfile.multiplier(engine.simTime() + horizon / 2);
+        Map<StationState.QueueKey, Double> lineRates = new HashMap<>();
+        double worst = 0;
+        for (String sid : line.allStationIds()) {
+            if (closedStations.containsKey(sid)) {
+                continue;
+            }
+            StationState st = stations.get(sid);
+            double atStation = 0;
+            for (StationState.QueueKey key : st.waiting.keySet()) {
+                if (key.lineId().equals(line.id())) {
+                    atStation += predictQueue(st, key, horizon, mult, lineRates);
+                }
+            }
+            worst = Math.max(worst, atStation);
+        }
+        return worst;
+    }
+
+    /**
+     * Highest forecast over {@code horizon} seconds of the passengers that trains of pattern {@code p} would take,
+     * over the line's stations: a passenger bound for a branch only weighs on that branch's pattern, one bound for a
+     * trunk station on every pattern. Closed stations are left out.
+     */
+    double patternForecast(Line line, ServicePattern p, double horizon) {
+        double mult = DemandProfile.multiplier(engine.simTime() + horizon / 2);
+        int bit = 1 << topo.patternsOf(line.id()).indexOf(p);
+        Map<StationState.QueueKey, Double> lineRates = new HashMap<>();
+        double worst = 0;
+        for (String sid : line.allStationIds()) {
+            if (closedStations.containsKey(sid)) {
+                continue;
+            }
+            StationState st = stations.get(sid);
+            double atStation = 0;
+            for (StationState.QueueKey key : st.waiting.keySet()) {
+                if (key.lineId().equals(line.id())) {
+                    for (Map.Entry<Integer, Double> g
+                            : predictQueueGroups(st, key, horizon, mult, lineRates).entrySet()) {
+                        if ((g.getKey() & bit) != 0) {
+                            atStation += g.getValue();
+                        }
+                    }
+                }
+            }
+            worst = Math.max(worst, atStation);
+        }
+        return worst;
     }
 
     /**
