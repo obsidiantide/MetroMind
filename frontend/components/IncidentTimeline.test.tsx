@@ -63,9 +63,12 @@ describe("IncidentTimeline", () => {
 
     const rows = within(screen.getByRole("list")).getAllByRole("listitem");
     expect(rows.map((r) => r.textContent)).toEqual([
-      "Breakdown RED-1 broken down10m 00s left, began 07:50, clears at 08:10",
-      "Power failure Power cut S3-S425m 00s left, began 07:59, clears at 08:25",
+      "Breakdown RED-1 broken down10m 00s left, began 07:50, clears 08:10",
+      "Power failure Power cut S3-S425m 00s left, began 07:59, clears 08:25",
     ]);
+    // The clearing time is drawn, not only spoken, because touch screens never show hover titles.
+    const clears = Array.from(container.querySelectorAll(".timeline-clears"));
+    expect(clears.map((c) => [c.textContent, c.closest(".sr-only")])).toEqual([["clears 08:10", null], ["clears 08:25", null]]);
     const hidden = Array.from(container.querySelectorAll('[aria-hidden="true"]'));
     expect(hidden.map((h) => h.className)).toEqual(["timeline-track", "timeline-track", "timeline-axis muted"]);
   });
