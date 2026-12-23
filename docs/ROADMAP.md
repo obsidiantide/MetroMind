@@ -138,7 +138,8 @@ deterministic snapshots prove it). The goal is an engine under 1,200 lines that 
 and delegates the rest. New behaviour goes into the collaborator it belongs to, not into the engine.
 
 - [x] Network topology: lookups and nominal timings in `NetworkTopology`, built once and shared by every engine copy
-- [ ] Queue forecast: `predictWaiting`, `nextCallStop`, `secondsUntilStop` and the departure board in a forecaster
+- [x] Queue forecast: `predictWaiting`, `nextCallStop`, `secondsUntilStop`, the line and pattern overload forecasts
+  and the departure board in `QueueForecaster`, which reads the live state of the engine that built it
 - [ ] Fleet and depot: fleet plans, depot runs and spare-train dispatching in a fleet manager
 - [ ] Incidents: section and station closures, power cuts, door faults and detrainment in an incident state
 - [ ] Headway control: holding, short turns and skip-stop decisions in a headway controller
