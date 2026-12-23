@@ -23,9 +23,9 @@ const KIND_LABEL: Record<IncidentKind, string> = {
  * Gantt-style view of the incidents in force: each bar runs from when the incident began to when it clears on its
  * own, on a shared time axis that starts at the oldest incident and ends at the last clearing time.
  *
- * <p>The incidents form an ordered list. Each row also says in words when its incident began and clears, so the
- * timeline reads the same to a screen reader, where the bars and the axis are hidden, and on a touch screen, where the
- * hover titles never show.
+ * <p>The incidents form an ordered list. Each row shows its clearing time as text under the countdown, so it can be
+ * read on a touch screen where hover titles never show, and also tells screen readers, which skip the bars and the
+ * axis, when the incident began.
  */
 export function IncidentTimeline({ snapshot }: { snapshot: Snapshot }) {
   const incidents: ActiveIncidentView[] = snapshot.activeIncidents ?? [];
@@ -54,9 +54,10 @@ export function IncidentTimeline({ snapshot }: { snapshot: Snapshot }) {
               <div className="timeline-bar"
                    style={{ left: pct(now), width: width(now, i.clearsAt), background: KIND_COLOR[i.kind] }} />
             </div>
-            <span className="muted" title={`Clears at ${clock(i.clearsAt)}`}>
+            <span className="muted timeline-left">
               {duration(i.remainingSeconds)}
-              <span className="sr-only"> left, began {clock(i.startedAt)}, clears at {clock(i.clearsAt)}</span>
+              <span className="sr-only"> left, began {clock(i.startedAt)}, </span>
+              <small className="timeline-clears">clears {clock(i.clearsAt)}</small>
             </span>
           </li>
         ))}
