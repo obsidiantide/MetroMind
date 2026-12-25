@@ -219,7 +219,10 @@ waits for the first simulated minute to close and checks that the fleet plan cha
 the map to a line from its legend and checks that the view survives a reload. Run
 `mvn -B -DskipTests package` in `backend/` and `npm run build` in `frontend/` first; servers
 already listening on ports 8080 and 3000 are reused outside CI. CI runs it as its own job and keeps the Playwright
-traces of a failed run.
+traces of a failed run; a failed backend job likewise keeps its Surefire and Failsafe reports for seven days. A new
+push to a pull request cancels that pull request's older CI run, and the backend tests and the browser smoke test have
+time limits a little under their job's, so a hung test fails its step (and its reports are still uploaded) instead
+of holding a runner.
 
 Unit and API tests run on the `standalone` profile with no infrastructure. The `*IT` classes in
 `backend/src/test/java/com/metromind/it` start the application against the same images as `docker-compose.yml`
