@@ -1,5 +1,14 @@
 # MetroMind
 
+[![CI](https://github.com/obsidiantide/MetroMind/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/obsidiantide/MetroMind/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/obsidiantide/MetroMind/badges/coverage.json)](https://github.com/obsidiantide/MetroMind/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/obsidiantide/MetroMind?sort=semver)](https://github.com/obsidiantide/MetroMind/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Java 21](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5-6DB33F?logo=springboot&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js-frontend-000000?logo=nextdotjs&logoColor=white)
+![Data](https://img.shields.io/badge/data-PostGIS%20%C2%B7%20Kafka%20%C2%B7%20Redis-336791?logo=postgresql&logoColor=white)
+
 **A digital twin of a city metro system.** MetroMind simulates trains, stations and passenger flows in real time,
 detects delays, predicts overcrowded stations and answers the key operational question:
 
@@ -976,3 +985,7 @@ docker-compose.yml  local stack: PostGIS, Redis, Kafka, backend, frontend
 ```
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for what is planned next.
+
+## License
+
+[MIT](LICENSE) © 2026 Muzaffar Nasirov

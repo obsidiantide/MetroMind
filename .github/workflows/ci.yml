@@ -5,9 +5,14 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   backend:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # pushes the coverage badge to the badges branch
     defaults:
       run:
         working-directory: backend
@@ -19,6 +24,49 @@ jobs:
           java-version: 21
           cache: maven
       - run: mvn -B verify
+      - name: Coverage summary
+        id: coverage
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import csv
+          rows = list(csv.DictReader(open('target/site/jacoco/jacoco.csv')))
+          def pct(kind):
+              missed = sum(int(r[kind + '_MISSED']) for r in rows)
+              covered = sum(int(r[kind + '_COVERED']) for r in rows)
+              return round(100 * covered / (missed + covered), 1)
+          print(f"line={pct('LINE')}")
+          print(f"branch={pct('BRANCH')}")
+          PY
+      - name: Coverage report
+        run: |
+          echo "### Backend test coverage" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Lines | Branches |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| ${{ steps.coverage.outputs.line }}% | ${{ steps.coverage.outputs.branch }}% |" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: backend/target/site/jacoco
+          retention-days: 14
+      # The README coverage badge reads badges/coverage.json from the `badges` branch through shields.io.
+      - name: Publish coverage badge
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          LINE: ${{ steps.coverage.outputs.line }}
+        run: |
+          color=red
+          if awk "BEGIN{exit !($LINE >= 90)}"; then color=brightgreen
+          elif awk "BEGIN{exit !($LINE >= 75)}"; then color=green
+          elif awk "BEGIN{exit !($LINE >= 60)}"; then color=yellow; fi
+          dir=$(mktemp -d)
+          cd "$dir"
+          git init -q -b badges
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"%s"}\n' "$LINE" "$color" > coverage.json
+          git add coverage.json
+          git commit -q -m "coverage ${LINE}%"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" badges
 
   frontend:
     runs-on: ubuntu-latest
