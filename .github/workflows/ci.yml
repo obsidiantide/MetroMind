@@ -60,7 +60,10 @@ jobs:
 
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Leaves 15 minutes for the build and install steps before the smoke test's
+    # own 10-minute limit, so a hung test fails its step (and its traces are
+    # uploaded) rather than the whole job being cancelled first.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
