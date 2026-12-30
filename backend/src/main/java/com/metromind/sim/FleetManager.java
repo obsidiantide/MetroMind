@@ -10,8 +10,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Each line's depot: the spare trains waiting in it and the trains running empty between it and the line's first
- * terminal, either way.
+ * Each line's depot: the spare trains waiting in it, the trains running empty between it and the line's first
+ * terminal, either way, and the withdrawal of surplus trains from service into it.
  *
  * <p>The fleet manager belongs to one {@link SimulationEngine}, which builds it and calls it every step. It owns
  * the depot state and copies it when the engine is copied for a what-if run, but it reads the trains, platforms
@@ -22,6 +22,10 @@ final class FleetManager {
 
     private final SimulationEngine engine;
     private final NetworkTopology topo;
+    /** The engine's trains in service; a withdrawn train leaves this list. */
+    private final List<TrainState> trains;
+    /** The engine's stations; passengers aboard a withdrawn train rejoin the first terminal's queue. */
+    private final Map<String, StationState> stations;
     /** Spare trains waiting in each line's depot. */
     private final Map<String, Integer> depot = new LinkedHashMap<>();
     /** Trains each line has brought out of its depot so far; numbers new trains so ids are never reused. */
@@ -29,9 +33,12 @@ final class FleetManager {
     /** Trains running empty between a depot and its first terminal, in the order they set off. */
     private final List<DepotRun> depotRuns = new ArrayList<>();
 
-    FleetManager(SimulationEngine engine, NetworkTopology topo) {
+    FleetManager(SimulationEngine engine, NetworkTopology topo, List<TrainState> trains,
+                 Map<String, StationState> stations) {
         this.engine = engine;
         this.topo = topo;
+        this.trains = trains;
+        this.stations = stations;
         for (Line line : topo.lines()) {
             // The depot holds the spares plus whatever the busiest period of the fleet plan needs on top of the
             // trains placed at the start.
@@ -40,10 +47,16 @@ final class FleetManager {
         }
     }
 
-    /** A copy of {@code other}'s depots and depot runs for {@code engine}, a copy of the engine that built it. */
-    FleetManager(SimulationEngine engine, FleetManager other) {
+    /**
+     * A copy of {@code other}'s depots and depot runs for {@code engine}, a copy of the engine that built
+     * {@code other}, over that copy's own trains and stations.
+     */
+    FleetManager(SimulationEngine engine, List<TrainState> trains, Map<String, StationState> stations,
+                 FleetManager other) {
         this.engine = engine;
         this.topo = other.topo;
+        this.trains = trains;
+        this.stations = stations;
         this.depot.putAll(other.depot);
         this.dispatchedCount.putAll(other.dispatchedCount);
         other.depotRuns.forEach(r -> this.depotRuns.add(r.copy()));
@@ -115,10 +128,54 @@ final class FleetManager {
     }
 
     /**
+     * Sends back to the depot a train standing at the first terminal, if there is one and it is free to move: of
+     * the pattern running most trains above its share of {@code planned}, and never a pattern's last train.
+     * Anyone already aboard for the outbound trip steps off and waits for the next train. Returns whether a train
+     * went in.
+     */
+    boolean withdrawAtDepot(Line line, int planned) {
+        TrainState chosen = null;
+        double chosenSurplus = Double.NEGATIVE_INFINITY;
+        for (TrainState t : trains) {
+            if (t.lineId.equals(line.id()) && t.stop == 0 && t.phase != TrainPhase.RUNNING
+                    && t.blockedRemaining <= 0 && runningOnPattern(t.patternId) > 1) {
+                double surplus = runningOnPattern(t.patternId) - plannedShare(line, topo.pattern(t.patternId), planned);
+                if (surplus > chosenSurplus) {
+                    chosen = t;
+                    chosenSurplus = surplus;
+                }
+            }
+        }
+        if (chosen == null) {
+            return false;
+        }
+        StationState st = stations.get(line.stationIds().get(0));
+        double[] queue = st.waiting.get(new StationState.QueueKey(line.id(), line.directionAtStop(0)));
+        for (int d = 0; d < chosen.onboard.length; d++) {
+            queue[d] += chosen.onboard[d];
+        }
+        trains.remove(chosen);
+        returnToDepot(line, chosen);
+        engine.emit(SimEvent.Type.TRAIN_WITHDRAWN, chosen.id, "Train %s returned to the depot of line %s".formatted(
+                chosen.id, line.id()));
+        return true;
+    }
+
+    /** Trains of {@code planned} that pattern {@code p} should run: its share of the line's base fleet. */
+    static double plannedShare(Line line, ServicePattern p, int planned) {
+        return (double) p.trainCount() * planned / line.trainCount();
+    }
+
+    /** Trains currently following a service pattern. */
+    int runningOnPattern(String patternId) {
+        return (int) trains.stream().filter(t -> t.patternId.equals(patternId)).count();
+    }
+
+    /**
      * Takes in {@code train}, just withdrawn from service at the line's first terminal: it joins the depot's spares
      * at once, or first runs empty for the line's depot access time.
      */
-    void returnToDepot(Line line, TrainState train) {
+    private void returnToDepot(Line line, TrainState train) {
         if (line.depotAccessSeconds() > 0) {
             depotRuns.add(new DepotRun(line.id(), train.patternId, train.id, true, "", line.depotAccessSeconds()));
         } else {
