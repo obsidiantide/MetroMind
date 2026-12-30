@@ -137,7 +137,7 @@ public final class SimulationEngine {
     public SimulationEngine(MetroNetwork network, double startTime, HeadwayStrategy strategy) {
         this.topo = new NetworkTopology(network, NOMINAL_DWELL);
         this.forecaster = new QueueForecaster(this, topo, trains, stations, closedStations);
-        this.fleet = new FleetManager(this, topo);
+        this.fleet = new FleetManager(this, topo, trains, stations);
         this.simTime = startTime;
         this.strategy = strategy;
         int n = topo.network().stations().size();
@@ -180,7 +180,7 @@ public final class SimulationEngine {
         this.powerOff.putAll(other.powerOff);
         this.powerOffSince.putAll(other.powerOffSince);
         other.sectionalPowerCuts.forEach(c -> this.sectionalPowerCuts.add(c.copy()));
-        this.fleet = new FleetManager(this, other.fleet);
+        this.fleet = new FleetManager(this, trains, stations, other.fleet);
         this.nextDispatchCheck = other.nextDispatchCheck;
         this.strategy = other.strategy;
         this.variability = other.variability;
@@ -1393,7 +1393,7 @@ public final class SimulationEngine {
                 continue;
             }
             int planned = line.plannedTrains(simTime);
-            while (runningTrains(line.id()) > planned && withdrawAtDepot(line, planned)) {
+            while (runningTrains(line.id()) > planned && fleet.withdrawAtDepot(line, planned)) {
                 // one more train has gone in
             }
         }
@@ -1416,47 +1416,9 @@ public final class SimulationEngine {
                 fleet.leaveDepot(line, pattern, "left the depot to relieve line %s towards %s".formatted(line.id(),
                         topo.station(pattern.towardsStationId(0, 1)).name()));
             } else if (forecast < OVERLOAD_MEDIUM && runningTrains(line.id()) > planned) {
-                withdrawAtDepot(line, planned);
+                fleet.withdrawAtDepot(line, planned);
             }
         }
-    }
-
-    /**
-     * Sends back to the depot a train standing at the first terminal, if there is one and it is free to move: of
-     * the pattern running most trains above its share of {@code planned}, and never a pattern's last train.
-     * Anyone already aboard for the outbound trip steps off and waits for the next train.
-     */
-    private boolean withdrawAtDepot(Line line, int planned) {
-        TrainState chosen = null;
-        double chosenSurplus = Double.NEGATIVE_INFINITY;
-        for (TrainState t : trains) {
-            if (t.lineId.equals(line.id()) && t.stop == 0 && t.phase != TrainPhase.RUNNING
-                    && t.blockedRemaining <= 0 && runningOnPattern(t.patternId) > 1) {
-                double surplus = runningOnPattern(t.patternId) - plannedShare(line, pattern(t), planned);
-                if (surplus > chosenSurplus) {
-                    chosen = t;
-                    chosenSurplus = surplus;
-                }
-            }
-        }
-        if (chosen == null) {
-            return false;
-        }
-        StationState st = stations.get(line.stationIds().get(0));
-        double[] queue = st.waiting.get(new StationState.QueueKey(line.id(), line.directionAtStop(0)));
-        for (int d = 0; d < chosen.onboard.length; d++) {
-            queue[d] += chosen.onboard[d];
-        }
-        trains.remove(chosen);
-        fleet.returnToDepot(line, chosen);
-        emit(SimEvent.Type.TRAIN_WITHDRAWN, chosen.id, "Train %s returned to the depot of line %s".formatted(
-                chosen.id, line.id()));
-        return true;
-    }
-
-    /** Trains of {@code planned} that pattern {@code p} should run: its share of the line's base fleet. */
-    private static double plannedShare(Line line, ServicePattern p, int planned) {
-        return (double) p.trainCount() * planned / line.trainCount();
     }
 
     /** The service pattern furthest below its share of {@code planned}; the main route on a tie. */
@@ -1464,7 +1426,7 @@ public final class SimulationEngine {
         ServicePattern best = null;
         double worst = Double.NEGATIVE_INFINITY;
         for (ServicePattern p : topo.patternsOf(line.id())) {
-            double deficit = plannedShare(line, p, planned) - runningOnPattern(p.id());
+            double deficit = FleetManager.plannedShare(line, p, planned) - fleet.runningOnPattern(p.id());
             if (deficit > worst + 1e-9) {
                 worst = deficit;
                 best = p;
@@ -1526,11 +1488,6 @@ public final class SimulationEngine {
     /** Trains currently running on a line. */
     private int runningTrains(String lineId) {
         return (int) trains.stream().filter(t -> t.lineId.equals(lineId)).count();
-    }
-
-    /** Trains currently following a service pattern. */
-    private int runningOnPattern(String patternId) {
-        return (int) trains.stream().filter(t -> t.patternId.equals(patternId)).count();
     }
 
     /** Trains currently running on a line (at least 1, so it can divide a loop time). */
@@ -1830,7 +1787,7 @@ public final class SimulationEngine {
         return "%02d:%02d:%02d".formatted(s / 3600, (s / 60) % 60, s % 60);
     }
 
-    private void emit(SimEvent.Type type, String subject, String message) {
+    void emit(SimEvent.Type type, String subject, String message) {
         events.addLast(new SimEvent(simTime, type, subject, message));
         while (events.size() > MAX_EVENTS) {
             events.removeFirst();
