@@ -11,8 +11,8 @@ import java.util.Map;
 
 /**
  * Each line's depot: the spare trains waiting in it, the trains running empty between it and the line's first
- * terminal, either way, and the line's fleet plan: bringing trains out as a busier period starts and taking
- * surplus ones in as it ends.
+ * terminal, either way, and the decisions to bring a train into service or take one out of it: by the line's fleet
+ * plan as its periods change, and by the overload forecast under a strategy that dispatches from the depot.
  *
  * <p>The fleet manager belongs to one {@link SimulationEngine}, which builds it and calls it every step. It owns
  * the depot state and copies it when the engine is copied for a what-if run, but it reads the trains, platforms
@@ -33,9 +33,11 @@ final class FleetManager {
     private final Map<String, Integer> dispatchedCount = new LinkedHashMap<>();
     /** Trains running empty between a depot and its first terminal, in the order they set off. */
     private final List<DepotRun> depotRuns = new ArrayList<>();
+    /** Simulated time of the next fleet review (see {@link SimulationEngine#DISPATCH_INTERVAL_SECONDS}). */
+    private double nextReview;
 
     FleetManager(SimulationEngine engine, NetworkTopology topo, List<TrainState> trains,
-                 Map<String, StationState> stations) {
+                 Map<String, StationState> stations, double startTime) {
         this.engine = engine;
         this.topo = topo;
         this.trains = trains;
@@ -46,6 +48,7 @@ final class FleetManager {
             depot.put(line.id(), line.spareTrains() + line.peakPlannedTrains() - line.trainCount());
             dispatchedCount.put(line.id(), 0);
         }
+        this.nextReview = startTime + SimulationEngine.DISPATCH_INTERVAL_SECONDS;
     }
 
     /**
@@ -61,6 +64,7 @@ final class FleetManager {
         this.depot.putAll(other.depot);
         this.dispatchedCount.putAll(other.dispatchedCount);
         other.depotRuns.forEach(r -> this.depotRuns.add(r.copy()));
+        this.nextReview = other.nextReview;
     }
 
     /** Spare trains waiting in the depot of line {@code lineId}. */
@@ -84,7 +88,7 @@ final class FleetManager {
     }
 
     /** Trains of a line on their way out of the depot, not yet in service. */
-    int trainsComingOut(String lineId) {
+    private int trainsComingOut(String lineId) {
         int n = 0;
         for (DepotRun run : depotRuns) {
             if (!run.inbound && run.lineId.equals(lineId)) {
@@ -108,7 +112,7 @@ final class FleetManager {
      * Whether a train may set off from the line's depot now: at once when it has an access run to make first (the
      * platform only has to be free when it gets there), otherwise only when the platform and the track into it are.
      */
-    boolean canLeaveDepot(Line line) {
+    private boolean canLeaveDepot(Line line) {
         return line.depotAccessSeconds() > 0 || depotExitClear(line);
     }
 
@@ -117,7 +121,7 @@ final class FleetManager {
      * terminal's platform, or, when the line has a depot access time, first running empty for that long. The event
      * reads "Train <id> {@code reason}" once the train enters service.
      */
-    void leaveDepot(Line line, ServicePattern pattern, String reason) {
+    private void leaveDepot(Line line, ServicePattern pattern, String reason) {
         int number = line.trainCount() + dispatchedCount.merge(line.id(), 1, Integer::sum);
         String id = line.id() + "-" + number;
         depot.merge(line.id(), -1, Integer::sum);
@@ -129,11 +133,32 @@ final class FleetManager {
     }
 
     /**
+     * One engine step, after the trains have moved: trains on depot runs move on, surplus trains calling at the
+     * first terminal go in, and once every {@link SimulationEngine#DISPATCH_INTERVAL_SECONDS} each line's fleet is
+     * reviewed: against its fleet plan under every strategy, and against its overload forecast under a strategy
+     * that dispatches from the depot.
+     */
+    void step(double dt) {
+        advanceDepotRuns(dt);
+        returnSurplusTrains();
+        double now = engine.simTime();
+        if (now >= nextReview - 1e-9) {
+            while (now >= nextReview - 1e-9) {
+                nextReview += SimulationEngine.DISPATCH_INTERVAL_SECONDS;
+            }
+            followFleetPlans();
+            if (engine.strategy().dispatchesFromDepot()) {
+                reviewFleets();
+            }
+        }
+    }
+
+    /**
      * Scheduled runs to and from the depot: a line with a fleet plan running fewer trains than the period in force
      * brings one out (to the service pattern furthest below its share of the planned fleet), one train per line and
      * review, under every strategy. Surplus trains go back through {@link #returnSurplusTrains()}.
      */
-    void followFleetPlans() {
+    private void followFleetPlans() {
         for (Line line : topo.lines()) {
             if (line.fleetPlan().isEmpty()) {
                 continue;
@@ -154,7 +179,7 @@ final class FleetManager {
      * reviews. A strategy that dispatches from the depot withdraws surplus trains itself, once the line's forecast
      * allows: cutting the fleet to plan while overload is forecast would only send the train straight back out.
      */
-    void returnSurplusTrains() {
+    private void returnSurplusTrains() {
         if (engine.strategy().dispatchesFromDepot()) {
             return;
         }
@@ -184,8 +209,48 @@ final class FleetManager {
     }
 
     /** Trains currently running on a line. */
-    int runningTrains(String lineId) {
+    private int runningTrains(String lineId) {
         return (int) trains.stream().filter(t -> t.lineId.equals(lineId)).count();
+    }
+
+    /**
+     * Brings a spare train into service on every line whose overload forecast is high, one train per line and
+     * review. Trains enter at the first terminal, next to the depot, once its platform and the track into it
+     * are clear. On a line with a depot access run no other spare sets off while one is still on its way: the
+     * forecast cannot see it coming yet. When a line running more than its planned fleet is forecast below the
+     * medium level, a train that is standing at the first terminal goes back to the depot instead.
+     */
+    private void reviewFleets() {
+        for (Line line : topo.lines()) {
+            double forecast = engine.lineForecast(line);
+            int planned = line.plannedTrains(engine.simTime());
+            if (depotTrains(line.id()) > 0 && forecast >= SimulationEngine.OVERLOAD_HIGH && canLeaveDepot(line)
+                    && trainsComingOut(line.id()) == 0) {
+                ServicePattern pattern = mostOverloadedPattern(line);
+                leaveDepot(line, pattern, "left the depot to relieve line %s towards %s".formatted(line.id(),
+                        topo.station(pattern.towardsStationId(0, 1)).name()));
+            } else if (forecast < SimulationEngine.OVERLOAD_MEDIUM && runningTrains(line.id()) > planned) {
+                withdrawAtDepot(line, planned);
+            }
+        }
+    }
+
+    /** The service pattern a spare train should run: the one with the worst forecast, the main route on a tie. */
+    private ServicePattern mostOverloadedPattern(Line line) {
+        List<ServicePattern> own = topo.patternsOf(line.id());
+        ServicePattern best = own.get(0);
+        if (own.size() == 1) {
+            return best;
+        }
+        double worst = engine.patternForecast(line, best);
+        for (ServicePattern p : own.subList(1, own.size())) {
+            double forecast = engine.patternForecast(line, p);
+            if (forecast > worst) {
+                worst = forecast;
+                best = p;
+            }
+        }
+        return best;
     }
 
     /**
@@ -194,7 +259,7 @@ final class FleetManager {
      * Anyone already aboard for the outbound trip steps off and waits for the next train. Returns whether a train
      * went in.
      */
-    boolean withdrawAtDepot(Line line, int planned) {
+    private boolean withdrawAtDepot(Line line, int planned) {
         TrainState chosen = null;
         double chosenSurplus = Double.NEGATIVE_INFINITY;
         for (TrainState t : trains) {
@@ -223,12 +288,12 @@ final class FleetManager {
     }
 
     /** Trains of {@code planned} that pattern {@code p} should run: its share of the line's base fleet. */
-    static double plannedShare(Line line, ServicePattern p, int planned) {
+    private static double plannedShare(Line line, ServicePattern p, int planned) {
         return (double) p.trainCount() * planned / line.trainCount();
     }
 
     /** Trains currently following a service pattern. */
-    int runningOnPattern(String patternId) {
+    private int runningOnPattern(String patternId) {
         return (int) trains.stream().filter(t -> t.patternId.equals(patternId)).count();
     }
 
@@ -249,7 +314,7 @@ final class FleetManager {
      * first terminal's platform and the track into it are clear, waiting at the signal until then; a train going
      * in joins the depot's spares when it gets there.
      */
-    void advanceDepotRuns(double dt) {
+    private void advanceDepotRuns(double dt) {
         for (Iterator<DepotRun> it = depotRuns.iterator(); it.hasNext(); ) {
             DepotRun run = it.next();
             run.remaining = Math.max(0, run.remaining - dt);
