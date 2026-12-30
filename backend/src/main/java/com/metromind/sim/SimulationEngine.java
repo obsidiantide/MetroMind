@@ -102,7 +102,6 @@ public final class SimulationEngine {
     private final Map<String, Double> powerOffSince = new LinkedHashMap<>();
     /** Feeder sections without traction power, in the order they failed. */
     private final List<SectionalPowerCut> sectionalPowerCuts = new ArrayList<>();
-    private double nextDispatchCheck;
     private HeadwayStrategy strategy;
     private RunTimeVariability variability = RunTimeVariability.NONE;
     private DwellVariability dwellVariability = DwellVariability.NONE;
@@ -137,7 +136,7 @@ public final class SimulationEngine {
     public SimulationEngine(MetroNetwork network, double startTime, HeadwayStrategy strategy) {
         this.topo = new NetworkTopology(network, NOMINAL_DWELL);
         this.forecaster = new QueueForecaster(this, topo, trains, stations, closedStations);
-        this.fleet = new FleetManager(this, topo, trains, stations);
+        this.fleet = new FleetManager(this, topo, trains, stations, startTime);
         this.simTime = startTime;
         this.strategy = strategy;
         int n = topo.network().stations().size();
@@ -163,7 +162,6 @@ public final class SimulationEngine {
             }
             stations.put(s.id(), st);
         }
-        this.nextDispatchCheck = startTime + DISPATCH_INTERVAL_SECONDS;
         placeTrains();
     }
 
@@ -181,7 +179,6 @@ public final class SimulationEngine {
         this.powerOffSince.putAll(other.powerOffSince);
         other.sectionalPowerCuts.forEach(c -> this.sectionalPowerCuts.add(c.copy()));
         this.fleet = new FleetManager(this, trains, stations, other.fleet);
-        this.nextDispatchCheck = other.nextDispatchCheck;
         this.strategy = other.strategy;
         this.variability = other.variability;
         this.dwellVariability = other.dwellVariability;
@@ -315,17 +312,7 @@ public final class SimulationEngine {
             advance(t, dt);
         }
         advanceEvacuations(dt);
-        fleet.advanceDepotRuns(dt);
-        fleet.returnSurplusTrains();
-        if (simTime >= nextDispatchCheck - 1e-9) {
-            while (simTime >= nextDispatchCheck - 1e-9) {
-                nextDispatchCheck += DISPATCH_INTERVAL_SECONDS;
-            }
-            fleet.followFleetPlans();
-            if (strategy.dispatchesFromDepot()) {
-                reviewFleets();
-            }
-        }
+        fleet.step(dt);
     }
 
     private void accumulateDemand(double dt) {
@@ -1355,29 +1342,7 @@ public final class SimulationEngine {
         return closedStations.containsKey(stationId);
     }
 
-    // ------------------------------------------------------------------ depot
-
-    /**
-     * Brings a spare train into service on every line whose overload forecast is high, one train per line and
-     * review. Trains enter at the first terminal, next to the depot, once its platform and the track into it
-     * are clear. On a line with a depot access run no other spare sets off while one is still on its way: the
-     * forecast cannot see it coming yet. When a line running more than its planned fleet is forecast below the
-     * medium level, a train that is standing at the first terminal goes back to the depot instead.
-     */
-    private void reviewFleets() {
-        for (Line line : topo.lines()) {
-            double forecast = lineForecast(line);
-            int planned = line.plannedTrains(simTime);
-            if (fleet.depotTrains(line.id()) > 0 && forecast >= OVERLOAD_HIGH && fleet.canLeaveDepot(line)
-                    && fleet.trainsComingOut(line.id()) == 0) {
-                ServicePattern pattern = mostOverloadedPattern(line);
-                fleet.leaveDepot(line, pattern, "left the depot to relieve line %s towards %s".formatted(line.id(),
-                        topo.station(pattern.towardsStationId(0, 1)).name()));
-            } else if (forecast < OVERLOAD_MEDIUM && fleet.runningTrains(line.id()) > planned) {
-                fleet.withdrawAtDepot(line, planned);
-            }
-        }
-    }
+    // ------------------------------------------------------------------ depot (decisions in FleetManager)
 
     /** Highest dispatch-horizon forecast of the line's own queues; see {@link QueueForecaster#lineForecast}. */
     double lineForecast(Line line) {
@@ -1387,24 +1352,6 @@ public final class SimulationEngine {
     /** Highest dispatch-horizon forecast for pattern {@code p}; see {@link QueueForecaster#patternForecast}. */
     double patternForecast(Line line, ServicePattern p) {
         return forecaster.patternForecast(line, p, DISPATCH_FORECAST_SECONDS);
-    }
-
-    /** The service pattern a spare train should run: the one with the worst forecast, the main route on a tie. */
-    private ServicePattern mostOverloadedPattern(Line line) {
-        List<ServicePattern> own = topo.patternsOf(line.id());
-        ServicePattern best = own.get(0);
-        if (own.size() == 1) {
-            return best;
-        }
-        double worst = patternForecast(line, best);
-        for (ServicePattern p : own.subList(1, own.size())) {
-            double forecast = patternForecast(line, p);
-            if (forecast > worst) {
-                worst = forecast;
-                best = p;
-            }
-        }
-        return best;
     }
 
     /** Trains of a line running empty between its depot and its first terminal, either way. */
