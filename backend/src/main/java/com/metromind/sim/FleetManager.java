@@ -11,7 +11,8 @@ import java.util.Map;
 
 /**
  * Each line's depot: the spare trains waiting in it, the trains running empty between it and the line's first
- * terminal, either way, and the withdrawal of surplus trains from service into it.
+ * terminal, either way, and the line's fleet plan: bringing trains out as a busier period starts and taking
+ * surplus ones in as it ends.
  *
  * <p>The fleet manager belongs to one {@link SimulationEngine}, which builds it and calls it every step. It owns
  * the depot state and copies it when the engine is copied for a what-if run, but it reads the trains, platforms
@@ -125,6 +126,66 @@ final class FleetManager {
         } else {
             engine.enterService(line, pattern, id, reason);
         }
+    }
+
+    /**
+     * Scheduled runs to and from the depot: a line with a fleet plan running fewer trains than the period in force
+     * brings one out (to the service pattern furthest below its share of the planned fleet), one train per line and
+     * review, under every strategy. Surplus trains go back through {@link #returnSurplusTrains()}.
+     */
+    void followFleetPlans() {
+        for (Line line : topo.lines()) {
+            if (line.fleetPlan().isEmpty()) {
+                continue;
+            }
+            int planned = line.plannedTrains(engine.simTime());
+            int running = runningTrains(line.id()) + trainsComingOut(line.id());
+            if (running < planned && depotTrains(line.id()) > 0 && canLeaveDepot(line)) {
+                ServicePattern pattern = patternShortOfShare(line, planned);
+                leaveDepot(line, pattern, "entered service on line %s towards %s as planned (%d trains)".formatted(
+                        line.id(), topo.station(pattern.towardsStationId(0, 1)).name(), planned));
+            }
+        }
+    }
+
+    /**
+     * Sends surplus trains of every line running more than its fleet plan back to the depot as they call at the
+     * first terminal, checked every step so none runs another round trip because it called between two dispatch
+     * reviews. A strategy that dispatches from the depot withdraws surplus trains itself, once the line's forecast
+     * allows: cutting the fleet to plan while overload is forecast would only send the train straight back out.
+     */
+    void returnSurplusTrains() {
+        if (engine.strategy().dispatchesFromDepot()) {
+            return;
+        }
+        for (Line line : topo.lines()) {
+            if (line.fleetPlan().isEmpty()) {
+                continue;
+            }
+            int planned = line.plannedTrains(engine.simTime());
+            while (runningTrains(line.id()) > planned && withdrawAtDepot(line, planned)) {
+                // one more train has gone in
+            }
+        }
+    }
+
+    /** The service pattern furthest below its share of {@code planned}; the main route on a tie. */
+    private ServicePattern patternShortOfShare(Line line, int planned) {
+        ServicePattern best = null;
+        double worst = Double.NEGATIVE_INFINITY;
+        for (ServicePattern p : topo.patternsOf(line.id())) {
+            double deficit = plannedShare(line, p, planned) - runningOnPattern(p.id());
+            if (deficit > worst + 1e-9) {
+                worst = deficit;
+                best = p;
+            }
+        }
+        return best;
+    }
+
+    /** Trains currently running on a line. */
+    int runningTrains(String lineId) {
+        return (int) trains.stream().filter(t -> t.lineId.equals(lineId)).count();
     }
 
     /**
