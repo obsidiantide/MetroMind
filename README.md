@@ -80,7 +80,11 @@ into collaborators in `com.metromind.sim` (see the "Engine decomposition" sectio
 `NetworkTopology` holds what never changes during a run (lines, patterns, nominal timings, routes) and is shared by
 every engine copy. `QueueForecaster` answers forward-looking questions (passengers still waiting after a horizon,
 the overload forecasts that drive depot dispatching, the departure board); it keeps no state of its own and reads
-the engine that built it, so each what-if copy gets a forecaster over its own trains.
+the engine that built it, so each what-if copy gets a forecaster over its own trains. `FleetManager` runs each
+line's depot: it owns the spare trains and the trains running empty to and from the first terminal, copies them
+with the engine, and once a minute decides whether a train comes out or goes in, by the fleet plan and, under a
+strategy that dispatches from the depot, by the overload forecast. A train still enters service through the engine,
+which owns the platforms and track it needs.
 
 ## Running
 

@@ -140,7 +140,8 @@ and delegates the rest. New behaviour goes into the collaborator it belongs to, 
 - [x] Network topology: lookups and nominal timings in `NetworkTopology`, built once and shared by every engine copy
 - [x] Queue forecast: `predictWaiting`, `nextCallStop`, `secondsUntilStop`, the line and pattern overload forecasts
   and the departure board in `QueueForecaster`, which reads the live state of the engine that built it
-- [ ] Fleet and depot: fleet plans, depot runs and spare-train dispatching in a fleet manager
+- [x] Fleet and depot: fleet plans, depot runs and spare-train dispatching in `FleetManager`, which owns the
+  depots and depot runs (copied with the engine) and decides when a train comes out or goes in
 - [ ] Incidents: section and station closures, power cuts, door faults and detrainment in an incident state
 - [ ] Headway control: holding, short turns and skip-stop decisions in a headway controller
 - [ ] Signalling: blocks, platform occupancy and flat crossings in a signalling model
