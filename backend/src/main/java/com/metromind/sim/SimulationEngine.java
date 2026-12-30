@@ -316,12 +316,12 @@ public final class SimulationEngine {
         }
         advanceEvacuations(dt);
         fleet.advanceDepotRuns(dt);
-        returnSurplusTrains();
+        fleet.returnSurplusTrains();
         if (simTime >= nextDispatchCheck - 1e-9) {
             while (simTime >= nextDispatchCheck - 1e-9) {
                 nextDispatchCheck += DISPATCH_INTERVAL_SECONDS;
             }
-            followFleetPlans();
+            fleet.followFleetPlans();
             if (strategy.dispatchesFromDepot()) {
                 reviewFleets();
             }
@@ -1358,48 +1358,6 @@ public final class SimulationEngine {
     // ------------------------------------------------------------------ depot
 
     /**
-     * Scheduled runs to and from the depot: a line with a fleet plan running fewer trains than the period in force
-     * brings one out (to the service pattern furthest below its share of the planned fleet), one train per line and
-     * review, under every strategy. Surplus trains go back through {@link #returnSurplusTrains()}.
-     */
-    private void followFleetPlans() {
-        for (Line line : topo.lines()) {
-            if (line.fleetPlan().isEmpty()) {
-                continue;
-            }
-            int planned = line.plannedTrains(simTime);
-            int running = runningTrains(line.id()) + fleet.trainsComingOut(line.id());
-            if (running < planned && fleet.depotTrains(line.id()) > 0 && fleet.canLeaveDepot(line)) {
-                ServicePattern pattern = patternShortOfShare(line, planned);
-                fleet.leaveDepot(line, pattern,
-                        "entered service on line %s towards %s as planned (%d trains)".formatted(line.id(),
-                                topo.station(pattern.towardsStationId(0, 1)).name(), planned));
-            }
-        }
-    }
-
-    /**
-     * Sends surplus trains of every line running more than its fleet plan back to the depot as they call at the
-     * first terminal, checked every step so none runs another round trip because it called between two dispatch
-     * reviews. A strategy that dispatches from the depot withdraws surplus trains itself, once the line's forecast
-     * allows: cutting the fleet to plan while overload is forecast would only send the train straight back out.
-     */
-    private void returnSurplusTrains() {
-        if (strategy.dispatchesFromDepot()) {
-            return;
-        }
-        for (Line line : topo.lines()) {
-            if (line.fleetPlan().isEmpty()) {
-                continue;
-            }
-            int planned = line.plannedTrains(simTime);
-            while (runningTrains(line.id()) > planned && fleet.withdrawAtDepot(line, planned)) {
-                // one more train has gone in
-            }
-        }
-    }
-
-    /**
      * Brings a spare train into service on every line whose overload forecast is high, one train per line and
      * review. Trains enter at the first terminal, next to the depot, once its platform and the track into it
      * are clear. On a line with a depot access run no other spare sets off while one is still on its way: the
@@ -1415,24 +1373,10 @@ public final class SimulationEngine {
                 ServicePattern pattern = mostOverloadedPattern(line);
                 fleet.leaveDepot(line, pattern, "left the depot to relieve line %s towards %s".formatted(line.id(),
                         topo.station(pattern.towardsStationId(0, 1)).name()));
-            } else if (forecast < OVERLOAD_MEDIUM && runningTrains(line.id()) > planned) {
+            } else if (forecast < OVERLOAD_MEDIUM && fleet.runningTrains(line.id()) > planned) {
                 fleet.withdrawAtDepot(line, planned);
             }
         }
-    }
-
-    /** The service pattern furthest below its share of {@code planned}; the main route on a tie. */
-    private ServicePattern patternShortOfShare(Line line, int planned) {
-        ServicePattern best = null;
-        double worst = Double.NEGATIVE_INFINITY;
-        for (ServicePattern p : topo.patternsOf(line.id())) {
-            double deficit = FleetManager.plannedShare(line, p, planned) - fleet.runningOnPattern(p.id());
-            if (deficit > worst + 1e-9) {
-                worst = deficit;
-                best = p;
-            }
-        }
-        return best;
     }
 
     /** Highest dispatch-horizon forecast of the line's own queues; see {@link QueueForecaster#lineForecast}. */
@@ -1483,11 +1427,6 @@ public final class SimulationEngine {
         t.phaseRemaining = dwell(t, board);
         trains.add(t);
         emit(SimEvent.Type.TRAIN_DISPATCHED, t.id, "Train " + t.id + " " + reason);
-    }
-
-    /** Trains currently running on a line. */
-    private int runningTrains(String lineId) {
-        return (int) trains.stream().filter(t -> t.lineId.equals(lineId)).count();
     }
 
     /** Trains currently running on a line (at least 1, so it can divide a loop time). */
