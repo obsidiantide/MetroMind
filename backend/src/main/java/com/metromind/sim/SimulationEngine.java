@@ -102,12 +102,6 @@ public final class SimulationEngine {
     private final Map<String, Double> powerOffSince = new LinkedHashMap<>();
     /** Feeder sections without traction power, in the order they failed. */
     private final List<SectionalPowerCut> sectionalPowerCuts = new ArrayList<>();
-    /** Spare trains waiting in each line's depot. */
-    private final Map<String, Integer> depot = new LinkedHashMap<>();
-    /** Trains each line has brought out of its depot so far; numbers new trains so ids are never reused. */
-    private final Map<String, Integer> dispatchedCount = new LinkedHashMap<>();
-    /** Trains running empty between a depot and its first terminal, in the order they set off. */
-    private final List<DepotRun> depotRuns = new ArrayList<>();
     private double nextDispatchCheck;
     private HeadwayStrategy strategy;
     private RunTimeVariability variability = RunTimeVariability.NONE;
@@ -137,18 +131,15 @@ public final class SimulationEngine {
     private final Map<String, Double> crossingBusyUntil = new LinkedHashMap<>();
     /** Platform-queue forecasts over this engine's trains and stations. */
     private final QueueForecaster forecaster;
+    /** Each line's depot: its spare trains and the trains running empty to and from it. */
+    private final FleetManager fleet;
 
     public SimulationEngine(MetroNetwork network, double startTime, HeadwayStrategy strategy) {
         this.topo = new NetworkTopology(network, NOMINAL_DWELL);
         this.forecaster = new QueueForecaster(this, topo, trains, stations, closedStations);
+        this.fleet = new FleetManager(this, topo);
         this.simTime = startTime;
         this.strategy = strategy;
-        for (Line line : network.lines()) {
-            // The depot holds the spares plus whatever the busiest period of the fleet plan needs on top of the
-            // trains placed at the start.
-            depot.put(line.id(), line.spareTrains() + line.peakPlannedTrains() - line.trainCount());
-            dispatchedCount.put(line.id(), 0);
-        }
         int n = topo.network().stations().size();
         for (int o = 0; o < n; o++) {
             Station s = topo.network().stations().get(o);
@@ -189,9 +180,7 @@ public final class SimulationEngine {
         this.powerOff.putAll(other.powerOff);
         this.powerOffSince.putAll(other.powerOffSince);
         other.sectionalPowerCuts.forEach(c -> this.sectionalPowerCuts.add(c.copy()));
-        this.depot.putAll(other.depot);
-        this.dispatchedCount.putAll(other.dispatchedCount);
-        other.depotRuns.forEach(r -> this.depotRuns.add(r.copy()));
+        this.fleet = new FleetManager(this, other.fleet);
         this.nextDispatchCheck = other.nextDispatchCheck;
         this.strategy = other.strategy;
         this.variability = other.variability;
@@ -326,7 +315,7 @@ public final class SimulationEngine {
             advance(t, dt);
         }
         advanceEvacuations(dt);
-        advanceDepotRuns(dt);
+        fleet.advanceDepotRuns(dt);
         returnSurplusTrains();
         if (simTime >= nextDispatchCheck - 1e-9) {
             while (simTime >= nextDispatchCheck - 1e-9) {
@@ -953,7 +942,7 @@ public final class SimulationEngine {
      * reverse at). Where a branch joins the trunk two sections lead into the same platform, so a train already on
      * its way in from the other one holds it too.
      */
-    private boolean platformTaken(TrainState self, String lineId, String stationId, int direction) {
+    boolean platformTaken(TrainState self, String lineId, String stationId, int direction) {
         for (TrainState o : trains) {
             if (o != self && o.lineId.equals(lineId)) {
                 ServicePattern op = pattern(o);
@@ -1007,7 +996,7 @@ public final class SimulationEngine {
     }
 
     /** Whether a train of line {@code lineId} other than {@code self} is running from {@code from} to {@code to}. */
-    private boolean sectionTaken(TrainState self, String lineId, String from, String to) {
+    boolean sectionTaken(TrainState self, String lineId, String from, String to) {
         for (TrainState o : trains) {
             if (o != self && o.phase == TrainPhase.RUNNING && o.lineId.equals(lineId)) {
                 ServicePattern op = pattern(o);
@@ -1379,11 +1368,12 @@ public final class SimulationEngine {
                 continue;
             }
             int planned = line.plannedTrains(simTime);
-            int running = runningTrains(line.id()) + trainsComingOut(line.id());
-            if (running < planned && depot.get(line.id()) > 0 && canLeaveDepot(line)) {
+            int running = runningTrains(line.id()) + fleet.trainsComingOut(line.id());
+            if (running < planned && fleet.depotTrains(line.id()) > 0 && fleet.canLeaveDepot(line)) {
                 ServicePattern pattern = patternShortOfShare(line, planned);
-                leaveDepot(line, pattern, "entered service on line %s towards %s as planned (%d trains)".formatted(
-                        line.id(), topo.station(pattern.towardsStationId(0, 1)).name(), planned));
+                fleet.leaveDepot(line, pattern,
+                        "entered service on line %s towards %s as planned (%d trains)".formatted(line.id(),
+                                topo.station(pattern.towardsStationId(0, 1)).name(), planned));
             }
         }
     }
@@ -1420,10 +1410,10 @@ public final class SimulationEngine {
         for (Line line : topo.lines()) {
             double forecast = lineForecast(line);
             int planned = line.plannedTrains(simTime);
-            if (depot.get(line.id()) > 0 && forecast >= OVERLOAD_HIGH && canLeaveDepot(line)
-                    && trainsComingOut(line.id()) == 0) {
+            if (fleet.depotTrains(line.id()) > 0 && forecast >= OVERLOAD_HIGH && fleet.canLeaveDepot(line)
+                    && fleet.trainsComingOut(line.id()) == 0) {
                 ServicePattern pattern = mostOverloadedPattern(line);
-                leaveDepot(line, pattern, "left the depot to relieve line %s towards %s".formatted(line.id(),
+                fleet.leaveDepot(line, pattern, "left the depot to relieve line %s towards %s".formatted(line.id(),
                         topo.station(pattern.towardsStationId(0, 1)).name()));
             } else if (forecast < OVERLOAD_MEDIUM && runningTrains(line.id()) > planned) {
                 withdrawAtDepot(line, planned);
@@ -1458,11 +1448,7 @@ public final class SimulationEngine {
             queue[d] += chosen.onboard[d];
         }
         trains.remove(chosen);
-        if (line.depotAccessSeconds() > 0) {
-            depotRuns.add(new DepotRun(line.id(), chosen.patternId, chosen.id, true, "", line.depotAccessSeconds()));
-        } else {
-            depot.merge(line.id(), 1, Integer::sum);
-        }
+        fleet.returnToDepot(line, chosen);
         emit(SimEvent.Type.TRAIN_WITHDRAWN, chosen.id, "Train %s returned to the depot of line %s".formatted(
                 chosen.id, line.id()));
         return true;
@@ -1515,76 +1501,9 @@ public final class SimulationEngine {
         return best;
     }
 
-    private boolean depotExitClear(Line line) {
-        if (closedStations.containsKey(line.stationIds().get(0))) {
-            return false;
-        }
-        String first = line.stationIds().get(0);
-        return !platformTaken(null, line.id(), first, 1)
-                && !sectionTaken(null, line.id(), line.stationIds().get(1), first);
-    }
-
-    /**
-     * Whether a train may set off from the line's depot now: at once when it has an access run to make first (the
-     * platform only has to be free when it gets there), otherwise only when the platform and the track into it are.
-     */
-    private boolean canLeaveDepot(Line line) {
-        return line.depotAccessSeconds() > 0 || depotExitClear(line);
-    }
-
-    /**
-     * Takes a spare train out of the depot to run service pattern {@code pattern}: straight onto the first
-     * terminal's platform, or, when the line has a depot access time, first running empty for that long. The event
-     * reads "Train <id> {@code reason}" once the train enters service.
-     */
-    private void leaveDepot(Line line, ServicePattern pattern, String reason) {
-        int number = line.trainCount() + dispatchedCount.merge(line.id(), 1, Integer::sum);
-        String id = line.id() + "-" + number;
-        depot.merge(line.id(), -1, Integer::sum);
-        if (line.depotAccessSeconds() > 0) {
-            depotRuns.add(new DepotRun(line.id(), pattern.id(), id, false, reason, line.depotAccessSeconds()));
-        } else {
-            enterService(line, pattern, id, reason);
-        }
-    }
-
-    /**
-     * Moves trains along their depot access runs. A train coming out enters service once its run is over and the
-     * first terminal's platform and the track into it are clear, waiting at the signal until then; a train going
-     * in joins the depot's spares when it gets there.
-     */
-    private void advanceDepotRuns(double dt) {
-        for (Iterator<DepotRun> it = depotRuns.iterator(); it.hasNext(); ) {
-            DepotRun run = it.next();
-            run.remaining = Math.max(0, run.remaining - dt);
-            if (run.remaining > 0) {
-                continue;
-            }
-            Line line = topo.line(run.lineId);
-            if (run.inbound) {
-                depot.merge(run.lineId, 1, Integer::sum);
-                it.remove();
-            } else if (depotExitClear(line)) {
-                it.remove();
-                enterService(line, topo.pattern(run.patternId), run.trainId, run.reason);
-            }
-        }
-    }
-
-    /** Trains of a line on their way out of the depot, not yet in service. */
-    private int trainsComingOut(String lineId) {
-        int n = 0;
-        for (DepotRun run : depotRuns) {
-            if (!run.inbound && run.lineId.equals(lineId)) {
-                n++;
-            }
-        }
-        return n;
-    }
-
     /** Trains of a line running empty between its depot and its first terminal, either way. */
     public int trainsOnDepotRuns(String lineId) {
-        return (int) depotRuns.stream().filter(r -> r.lineId.equals(lineId)).count();
+        return fleet.trainsOnDepotRuns(lineId);
     }
 
     /**
@@ -1592,7 +1511,7 @@ public final class SimulationEngine {
      * {@code pattern}; every pattern of a line starts at its first terminal, next to the depot. The event reads
      * "Train <id> {@code reason}".
      */
-    private void enterService(Line line, ServicePattern pattern, String id, String reason) {
+    void enterService(Line line, ServicePattern pattern, String id, String reason) {
         TrainState t = new TrainState(id, line.id(), pattern.id(), line.trainCapacity(),
                 topo.network().stations().size());
         t.stop = 0;
@@ -1602,35 +1521,6 @@ public final class SimulationEngine {
         t.phaseRemaining = dwell(t, board);
         trains.add(t);
         emit(SimEvent.Type.TRAIN_DISPATCHED, t.id, "Train " + t.id + " " + reason);
-    }
-
-    /**
-     * A train running empty between a line's depot and its first terminal.
-     *
-     * @see Line#depotAccessSeconds()
-     */
-    private static final class DepotRun {
-        final String lineId;
-        final String patternId;
-        final String trainId;
-        /** Going back into the depot; otherwise coming out to enter service. */
-        final boolean inbound;
-        /** Why the train is coming out, for the event when it enters service. */
-        final String reason;
-        double remaining;
-
-        DepotRun(String lineId, String patternId, String trainId, boolean inbound, String reason, double remaining) {
-            this.lineId = lineId;
-            this.patternId = patternId;
-            this.trainId = trainId;
-            this.inbound = inbound;
-            this.reason = reason;
-            this.remaining = remaining;
-        }
-
-        DepotRun copy() {
-            return new DepotRun(lineId, patternId, trainId, inbound, reason, remaining);
-        }
     }
 
     /** Trains currently running on a line. */
@@ -1666,7 +1556,7 @@ public final class SimulationEngine {
     }
 
     public int depotTrains(String lineId) {
-        return depot.getOrDefault(lineId, 0);
+        return fleet.depotTrains(lineId);
     }
 
     // ------------------------------------------------------------------ prediction
@@ -1840,10 +1730,10 @@ public final class SimulationEngine {
         double carriedPast = stations.values().stream().mapToDouble(s -> s.carriedPast).sum();
         double leftBehind = stations.values().stream().mapToDouble(s -> s.leftBehind).sum();
         double held = stations.values().stream().mapToDouble(s -> s.heldAtEntrance).sum();
-        int inDepot = depot.values().stream().mapToInt(Integer::intValue).sum();
         return new SimulationSnapshot.Metrics(avg, max, waiting, served, delivered, transfers, leftBehind, held,
-                headwayCv(), trains.size(), inDepot, stopsSkipped, carriedPast, trunkHeadwayCv(), depotRuns.size(),
-                reliefOverruns, passengersDetrained, passengersWalking(), trainsInServiceByLine());
+                headwayCv(), trains.size(), fleet.trainsInDepot(), stopsSkipped, carriedPast, trunkHeadwayCv(),
+                fleet.trainsOnDepotRuns(), reliefOverruns, passengersDetrained, passengersWalking(),
+                trainsInServiceByLine());
     }
 
     /** Trains running on each line, every line listed (0 when none runs); trains on depot runs are not in service. */
