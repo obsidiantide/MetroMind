@@ -879,7 +879,11 @@ finally the minutes it rewrote:
 ```
 
 The dashboard charts the last hour of these minutes, refreshed every 6 s: average and worst train delay, and
-average and peak passengers waiting network-wide. Hover a column to read every value for that minute.
+average and peak passengers waiting network-wide. Point at or tap a column to read every value for that minute
+under the chart, or focus a chart with Tab and step through its minutes with ← and → (Home and End jump to the
+first and last, Escape clears). To a screen reader each chart is a slider over its minutes whose value is that
+reading, described by a summary of the chart (its span, and each series' range and latest value). The cursor
+stays on its minute while the chart refreshes. The fleet plan charts below work the same way.
 
 Next to them, the **fleet plan chart** sets each line's planned trains against those actually running over the last
 simulated day (`GET /api/kpis?limit=1440`), one point per five minutes. The planned series is the line's

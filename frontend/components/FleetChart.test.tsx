@@ -32,8 +32,8 @@ describe("FleetChart", () => {
     ]);
     render(<FleetChart network={withPlan} />);
 
-    expect(await screen.findByRole("img", { name: "Red Line" })).toBeTruthy();
-    expect(screen.getByRole("img", { name: "Blue Line" })).toBeTruthy();
+    expect(await screen.findByRole("slider", { name: "Red Line" })).toBeTruthy();
+    expect(screen.getByRole("slider", { name: "Blue Line" })).toBeTruthy();
     const legends = [...document.querySelectorAll(".chart-legend")].map((l) => l.textContent);
     // At 08:00 the plan asks for 4 trains while only 3 have come out of the depot.
     expect(legends[0]).toContain("running 3");
@@ -46,6 +46,6 @@ describe("FleetChart", () => {
     render(<FleetChart network={withPlan} />);
 
     expect(await screen.findByText(/KPIs unavailable: Error: 503 unavailable/)).toBeTruthy();
-    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByRole("slider")).toBeNull();
   });
 });

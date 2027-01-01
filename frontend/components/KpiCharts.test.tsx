@@ -22,8 +22,8 @@ describe("KpiCharts", () => {
     ]);
     render(<KpiCharts />);
 
-    expect(await screen.findByRole("img", { name: "Train delay" })).toBeTruthy();
-    expect(screen.getByRole("img", { name: "Passengers waiting" })).toBeTruthy();
+    expect(await screen.findByRole("slider", { name: "Train delay" })).toBeTruthy();
+    expect(screen.getByRole("slider", { name: "Passengers waiting" })).toBeTruthy();
     const legends = [...document.querySelectorAll(".chart-legend")].map((l) => l.textContent);
     expect(legends[0]).toContain("worst 140 s");
     expect(legends[1]).toContain("peak 455");
@@ -34,6 +34,6 @@ describe("KpiCharts", () => {
     render(<KpiCharts />);
 
     expect(await screen.findByText(/KPIs unavailable: Error: 503 unavailable/)).toBeTruthy();
-    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByRole("slider")).toBeNull();
   });
 });

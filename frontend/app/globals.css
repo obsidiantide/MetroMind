@@ -52,6 +52,10 @@ svg text { fill: var(--muted); font-size: 10px; }
 .chart-legend b { color: var(--text); font-weight: 600; }
 .chart-hover { fill: transparent; }
 .chart-hover:hover { fill: rgba(139, 148, 158, .12); }
+.chart svg:focus { outline: none; }
+.chart svg:focus-visible { outline: 2px solid #58a6ff; outline-offset: 2px; border-radius: 4px; }
+.chart-cursor { stroke: var(--text); stroke-width: 1; stroke-dasharray: 2 2; pointer-events: none; }
+.chart-readout { min-height: 1.4em; margin: 2px 0 0; font-size: 12px; }
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
 .drawer { position: fixed; top: 16px; right: 16px; bottom: 16px; width: min(380px, calc(100vw - 32px)); overflow: auto; z-index: 10; box-shadow: 0 8px 32px rgba(0, 0, 0, .5); }
 .drawer h2 { margin-top: 14px; }

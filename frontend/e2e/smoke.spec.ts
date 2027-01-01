@@ -38,7 +38,7 @@ test("fleet chart sets each line's planned trains against those running", async 
   await expect(fleet).toBeVisible();
   // The first simulated minute closes a few seconds in at the default speed; until then the chart looks every 6 s.
   for (const line of network.lines) {
-    await expect(fleet.getByRole("img", { name: line.name })).toBeVisible({ timeout: 30_000 });
+    await expect(fleet.getByRole("slider", { name: line.name })).toBeVisible({ timeout: 30_000 });
   }
   await expect(fleet.locator(".chart-legend").first()).toContainText("planned");
 });
