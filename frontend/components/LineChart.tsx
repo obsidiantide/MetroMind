@@ -1,5 +1,5 @@
 "use client";
-import { useState, type KeyboardEvent } from "react";
+import { useId, useState, type KeyboardEvent } from "react";
 
 export interface Series {
   label: string;
@@ -48,6 +48,7 @@ export function LineChart({ title, labels, series, unit }: {
   const valuesAt = (i: number, sep: string) =>
     series.map((s) => `${s.label}${sep} ${fmt(s.values[i])}${unit ? ` ${unit}` : ""}`);
 
+  const summaryId = useId();
   const [cursorLabel, setCursorLabel] = useState<string | null>(null);
   const found = cursorLabel == null ? -1 : labels.indexOf(cursorLabel);
   const cursor = found >= 0 ? found : null;
@@ -96,7 +97,7 @@ export function LineChart({ title, labels, series, unit }: {
           ))}
         </span>
       </figcaption>
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" {...slider} aria-label={title}
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" {...slider} aria-label={title} aria-describedby={summaryId}
            onKeyDown={onKeyDown} onBlur={() => setCursorLabel(null)} onMouseLeave={() => setCursorLabel(null)}>
         {ticks.map((t) => (
           <g key={t}>
@@ -125,9 +126,27 @@ export function LineChart({ title, labels, series, unit }: {
           </rect>
         ))}
       </svg>
+      <p id={summaryId} className="sr-only">{summarise(labels, series, fmt, unit)}</p>
       {/* Shown for sighted keyboard and touch users; screen readers already hear it as the slider's value. */}
       <p className="chart-readout muted" aria-hidden="true">{cursor != null && reading(cursor)}</p>
     </figure>
   );
 }
 
+/**
+ * What a sighted reader takes in at a glance, in words for a screen reader: the span of the samples and each series'
+ * range and latest value, then how to step through the samples one by one.
+ */
+export function summarise(labels: string[], series: Series[], fmt: (v: number) => string, unit: string): string {
+  const n = labels.length;
+  if (n === 0) return "No samples yet.";
+  const u = unit ? ` ${unit}` : "";
+  const span = n === 1 ? `1 sample at ${labels[0]}.` : `${n} samples from ${labels[0]} to ${labels[n - 1]}.`;
+  const ranges = series.map((s) => {
+    const low = Math.min(...s.values);
+    const high = Math.max(...s.values);
+    const range = low === high ? `${fmt(low)}${u}` : `${fmt(low)} to ${fmt(high)}${u}`;
+    return `${s.label} ${range}, latest ${fmt(s.values[n - 1])}${u}.`;
+  });
+  return [span, ...ranges, "Use the arrow keys to read each sample."].join(" ");
+}

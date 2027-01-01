@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { LineChart, niceCeiling } from "@/components/LineChart";
+import { LineChart, niceCeiling, summarise } from "@/components/LineChart";
 
 describe("niceCeiling", () => {
   it("rounds up to 1, 2 or 5 times a power of ten", () => {
@@ -157,5 +157,31 @@ describe("LineChart cursor", () => {
     render(<LineChart title="Empty" unit="" labels={[]} series={[]} />);
     expect(screen.getByRole("img", { name: "Empty" }).hasAttribute("tabindex")).toBe(false);
     expect(screen.queryByRole("slider")).toBeNull();
+  });
+});
+
+describe("chart summary", () => {
+  const fmt = (v: number) => String(v);
+
+  it("describes the span, each series' range and latest value, and how to step through", () => {
+    expect(summarise(["08:00", "08:01", "08:02"], [
+      { label: "average", color: "orange", values: [10, 40, 25] },
+      { label: "worst", color: "red", values: [30, 130, 60] },
+    ], fmt, "s")).toBe("3 samples from 08:00 to 08:02. average 10 to 40 s, latest 25 s. "
+      + "worst 30 to 130 s, latest 60 s. Use the arrow keys to read each sample.");
+  });
+
+  it("says a flat series once and handles one sample, no unit and no samples", () => {
+    expect(summarise(["08:00"], [{ label: "planned", color: "grey", values: [6] }], fmt, ""))
+      .toBe("1 sample at 08:00. planned 6, latest 6. Use the arrow keys to read each sample.");
+    expect(summarise([], [], fmt, "s")).toBe("No samples yet.");
+  });
+
+  it("describes the chart to screen readers", () => {
+    const { container } = render(<LineChart title="Delay" unit="s" labels={["08:00", "08:01"]}
+                                            series={[{ label: "average", color: "orange", values: [10, 40] }]} />);
+    const id = screen.getByRole("slider", { name: "Delay" }).getAttribute("aria-describedby");
+    expect(container.querySelector(`[id="${id}"]`)?.textContent)
+      .toBe("2 samples from 08:00 to 08:01. average 10 to 40 s, latest 40 s. Use the arrow keys to read each sample.");
   });
 });
