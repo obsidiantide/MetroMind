@@ -8,6 +8,7 @@ import { FleetChart } from "@/components/FleetChart";
 import { KpiCharts } from "@/components/KpiCharts";
 import { MetroMap, type WaitHeat } from "@/components/MetroMap";
 import { api } from "@/lib/api";
+import { DEMO } from "@/lib/demo";
 import { fleetBesidesService } from "@/lib/format";
 import type { MetroNetwork } from "@/lib/types";
 import { useSimulation } from "@/lib/useSimulation";
@@ -35,9 +36,17 @@ export default function Home() {
         <header className="panel row" style={{ justifyContent: "space-between" }}>
           <h1>MetroMind · {network?.city ?? "…"}</h1>
           <span className="muted">
-            {snapshot?.clock ?? "--:--:--"} · {connected ? "live" : "connecting…"} · <Link href="/benchmark">Benchmark</Link>
+            {snapshot?.clock ?? "--:--:--"} · {connected ? (DEMO ? "replay" : "live") : "connecting…"} · <Link href="/benchmark">Benchmark</Link>
           </span>
         </header>
+        {DEMO && (
+          <p className="panel muted" role="note">
+            Static demo: a recorded morning peak on the Baku network replays in a loop, with a 4-minute delay on
+            train M1-3 spreading along the line. What-ifs with the default settings and the benchmarks were recorded
+            too; to inject incidents or switch strategies live,{" "}
+            <a href="https://github.com/obsidiantide/MetroMind#running">run it locally</a>.
+          </p>
+        )}
         {m && (
           <section className="panel kpis">
             <div className="kpi"><b>{Math.round(m.averageDelaySeconds)} s</b><span>avg delay</span></div>
